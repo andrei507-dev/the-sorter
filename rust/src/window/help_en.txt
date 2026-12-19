@@ -131,7 +131,7 @@ There is a panel beside the list. At its top choose what to show: “Genres” o
 - For a genre, letters appear above the books. A letter keeps the authors whose surname starts with it, and “All” brings back the whole genre.
 - Books of a series are ordered by number, and those without a number are at the end.
 - A series is easy to find: start typing its name in “Find a series…”.
-- The cross next to the name, or a second click, clears the choice.
+- The first line, “All”, brings back the search of the whole library and keeps what you typed. The cross next to the name, or a second click, clears the choice too.
 - The “Panel” button hides the panel and brings it back.
 
 # Working with the list

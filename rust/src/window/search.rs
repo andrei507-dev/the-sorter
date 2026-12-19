@@ -154,24 +154,34 @@ impl Search {
         }
         ui.separator();
         let total = if self.side == Side::Genres { self.sections.len() } else { self.series_found.len() };
+        let books: usize = self.sections.iter().map(|s| s.1).sum();
+        let first = usize::from(books > 0); // первой строкой идёт «Все»
         let height = ui.text_style_height(&TextStyle::Body) + 2.0 * ui.spacing().button_padding.y;
         let mut picked = None;
         // рисуются только видимые строки, поэтому десятки тысяч серий не тормозят
-        ScrollArea::vertical().id_salt(name(self.side)).auto_shrink(false).show_rows(ui, height, total, |ui, rows| {
+        ScrollArea::vertical().id_salt(name(self.side)).auto_shrink(false).show_rows(ui, height, total + first, |ui, rows| {
             for i in rows {
-                let ((text, n), chosen) = match self.side {
-                    Side::Genres => (&self.sections[i], &self.filter.section),
-                    Side::Series => (&self.series[self.series_found[i]], &self.filter.series),
+                let (on, label, choice) = if i < first {
+                    let on = self.filter.section.is_none() && self.filter.series.is_none();
+                    (on, format!("{}  ({books})", t("Все", "All")), None)
+                } else {
+                    let ((text, n), chosen) = match self.side {
+                        Side::Genres => (&self.sections[i - first], &self.filter.section),
+                        Side::Series => (&self.series[self.series_found[i - first]], &self.filter.series),
+                    };
+                    let on = chosen.as_ref() == Some(text);
+                    let label = if self.side == Side::Genres { shown(text) } else { text };
+                    // второй щелчок снимает выбор
+                    (on, format!("{label}  ({n})"), if on { None } else { Some(text.clone()) })
                 };
-                let on = chosen.as_ref() == Some(text);
-                let button = egui::Button::selectable(on, format!("{}  ({n})", if self.side == Side::Genres { shown(text) } else { text })).truncate();
+                let button = egui::Button::selectable(on, label).truncate();
                 let row = ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), height),
                     egui::Layout::left_to_right(Align::Center).with_main_justify(true).with_main_align(Align::Min),
                     |ui| ui.add(button),
                 );
                 if row.inner.clicked() {
-                    picked = Some(if on { None } else { Some(text.clone()) }); // второй щелчок снимает выбор
+                    picked = Some(choice);
                 }
             }
         });
