@@ -1,9 +1,12 @@
 //! Откуда берём книги: папка с подпапками, архив zip или один файл fb2. Только чтение.
 
 use crate::tr;
+use std::ffi::{c_void, OsString};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::os::windows::fs::FileExt;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::{FileExt, OpenOptionsExt};
+use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,6 +26,64 @@ fn retry<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
         }
     }
     action()
+}
+
+/// Имя, путь, папка ли это, размер.
+type Listed = (OsString, PathBuf, bool, u64);
+
+fn list_folder(folder: &Path) -> io::Result<Vec<Listed>> {
+    std::fs::read_dir(folder)?
+        .map(|e| {
+            let e = e?;
+            let m = e.metadata()?;
+            Ok((e.file_name(), e.path(), m.is_dir(), m.len()))
+        })
+        .collect()
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetFileInformationByHandleEx(file: RawHandle, class: i32, buf: *mut c_void, size: u32) -> i32;
+}
+
+/// Тот же список, но крупными порциями. Обычный способ Windows начинает с маленькой порции,
+/// и на папках с сотнями файлов Mac отвечает по сети «Неправильная подпись».
+fn list_by_large_parts(folder: &Path) -> io::Result<Vec<Listed>> {
+    const FULL_DIR_INFO: i32 = 14; // FileFullDirectoryInfo
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000; // без него папку не открыть
+    const NO_MORE_FILES: i32 = 18;
+    let dir = File::options().access_mode(1).custom_flags(BACKUP_SEMANTICS).open(folder)?; // 1 — только список
+    let mut buf = vec![0u64; 32 * 1024]; // 256 КБ, u64 ради выравнивания
+    let size = buf.len() * 8;
+    let mut out = Vec::new();
+    loop {
+        // SAFETY: буфер живёт до конца вызова, его размер указан в байтах
+        if unsafe { GetFileInformationByHandleEx(dir.as_raw_handle(), FULL_DIR_INFO, buf.as_mut_ptr().cast(), size as u32) } == 0 {
+            let e = io::Error::last_os_error();
+            return if e.raw_os_error() == Some(NO_MORE_FILES) { Ok(out) } else { Err(e) };
+        }
+        // SAFETY: u64 можно читать как байты, длина та же
+        let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), size) };
+        let mut at = 0;
+        loop {
+            // запись FILE_FULL_DIR_INFO: 0 шаг до следующей, 40 размер, 56 признаки, 60 длина имени, 64 вид ссылки, 68 имя
+            let cut = |from: usize, n: usize| bytes.get(at + from..at + from + n).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData));
+            let int = |from| cut(from, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            let (next, flags, tag) = (int(0)? as usize, int(56)?, int(64)?);
+            let len = int(40)? as u64 | (int(44)? as u64) << 32;
+            let name: Vec<u16> = cut(68, int(60)? as usize)?.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+            let name = OsString::from_wide(&name);
+            let link = flags & 0x400 != 0 && tag & 0x2000_0000 != 0;
+            if name != "." && name != ".." {
+                let path = folder.join(&name);
+                out.push((name, path, flags & 0x10 != 0 && !link, len));
+            }
+            if next == 0 {
+                break;
+            }
+            at += next;
+        }
+    }
 }
 
 /// Приставка \\?\ разрешает пути длиннее 260 знаков.
@@ -179,15 +240,7 @@ impl Source {
         }
         let mut queue = vec![self.root.clone()];
         while let Some(folder) = queue.pop() {
-            let list = retry(|| {
-                std::fs::read_dir(&folder)?
-                    .map(|e| {
-                        let e = e?;
-                        let m = e.metadata()?;
-                        Ok((e.file_name(), e.path(), m.is_dir(), m.len()))
-                    })
-                    .collect::<io::Result<Vec<_>>>()
-            });
+            let list = retry(|| list_folder(&folder).or_else(|_| list_by_large_parts(&folder)));
             let mut entries = match list {
                 Ok(v) => v,
                 Err(e) => {
@@ -258,5 +311,24 @@ impl Source {
             };
             books.into_iter().map(item).collect()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_listings_agree() {
+        let dir = std::env::temp_dir().join(format!("sorter-list-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Папка")).unwrap();
+        for i in 0..3000 {
+            std::fs::write(dir.join(format!("Книга с длинным именем, чтобы порций было несколько {i}.fb2")), vec![b'x'; i % 7]).unwrap();
+        }
+        let (mut a, mut b) = (list_folder(&dir).unwrap(), list_by_large_parts(&dir).unwrap());
+        (a.sort(), b.sort());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(a.len(), 3001);
+        assert!(a == b);
     }
 }
