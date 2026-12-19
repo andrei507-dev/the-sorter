@@ -166,7 +166,7 @@ The mark is tied to the place of the book in the library. If you rename or move 
 The “View” button is on the right, in the row with the tabs.
 
 # Window styles
-- “Claude, dark” and “Claude, light”: colors similar to the Claude app, with the genre panel on the left.
+- “Dark” and “Light”: calm colors, with the genre panel on the left. For these you can choose the button color: Amber, Tangerine, Orange or Pumpkin. It changes at once.
 - “Classic”: ordinary colors that you can change, with the panel on the right.
 - “Custom colors…”: the list background, the text color and the selected row color for the classic style. There are ready presets: Light, Paper, Green, Dark.
 
@@ -174,7 +174,7 @@ The “View” button is on the right, in the row with the tabs.
 The program starts in English the first time. At the bottom of the same menu you choose the language: Русский or English. It changes at once, together with this help. The names of folders and files in the library stay Russian, and book titles stay in the language of the books.
 
 # Font size
-In the Claude styles the font comes from Windows. If you increase the text size in Windows settings (Accessibility, “Text size”), the program picks it up at the next start. “Larger font”, “Smaller font” and “Default size” change the size in this program only.
+In the dark and light styles the font comes from Windows. If you increase the text size in Windows settings (Accessibility, “Text size”), the program picks it up at the next start. “Larger font”, “Smaller font” and “Default size” change the size in this program only.
 
 # Keyboard shortcuts
 - Ctrl and plus, Ctrl and minus: larger and smaller.
@@ -184,7 +184,7 @@ In the Claude styles the font comes from Windows. If you increase the text size 
 - Enter in a book list: open the book.
 - Insert in a book list: add to favorites or remove.
 
-The program remembers the style, the language, the font size, the window size and position, the open tab, the paths, the page limit and the chosen genres.
+The program remembers the style, the button color, the language, the font size, the window size and position, the open tab, the paths, the page limit and the chosen genres.
 
 === What you can delete
 # You can delete

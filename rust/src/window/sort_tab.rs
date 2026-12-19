@@ -197,7 +197,7 @@ impl SortTab {
                 if ui.button(t("Открыть библиотеку", "Open library")).clicked() {
                     match self.library_path() {
                         p if p.is_dir() => open_path(&p),
-                        _ => self.info(t("Сортировщик", "Sorter"), t("Такой папки пока нет.", "This folder does not exist yet.")),
+                        _ => self.info(t("Сортировщик", "The Sorter"), t("Такой папки пока нет.", "This folder does not exist yet.")),
                     }
                 }
             });
@@ -239,9 +239,9 @@ impl SortTab {
             Dialog::Info { title, text } => modal(ctx, look, title, text, t("Понятно", "OK"), None),
             Dialog::CreateLibrary => {
                 let text = tr!("Папки нет. Создать библиотеку здесь?\n{}", "The folder does not exist. Create the library here?\n{}", self.library.trim());
-                modal(ctx, look, t("Сортировщик", "Sorter"), &text, t("Создать", "Create"), Some(t("Отмена", "Cancel")))
+                modal(ctx, look, t("Сортировщик", "The Sorter"), &text, t("Создать", "Create"), Some(t("Отмена", "Cancel")))
             }
-            Dialog::LowSpace(text) => modal(ctx, look, t("Сортировщик", "Sorter"), text, t("Всё равно начать", "Start anyway"), Some(t("Отмена", "Cancel"))),
+            Dialog::LowSpace(text) => modal(ctx, look, t("Сортировщик", "The Sorter"), text, t("Всё равно начать", "Start anyway"), Some(t("Отмена", "Cancel"))),
             Dialog::Sections(chosen) => sections_dialog(ctx, look, chosen),
         };
         match (dialog, answer) {
@@ -268,14 +268,14 @@ impl SortTab {
         }
         let (source, library) = (PathBuf::from(self.source.trim()), self.library_path());
         if self.source.trim().is_empty() || !source.exists() {
-            return self.info(t("Сортировщик", "Sorter"), tr!("Источник не найден:\n{}", "Source not found:\n{}", source.display()));
+            return self.info(t("Сортировщик", "The Sorter"), tr!("Источник не найден:\n{}", "Source not found:\n{}", source.display()));
         }
         if self.library.trim().is_empty() {
-            return self.info(t("Сортировщик", "Sorter"), t("Укажите папку библиотеки.", "Set the library folder."));
+            return self.info(t("Сортировщик", "The Sorter"), t("Укажите папку библиотеки.", "Set the library folder."));
         }
         let lower = |p: &Path| PathBuf::from(long_path(p).to_string_lossy().to_lowercase());
         if lower(&library).starts_with(lower(&source)) {
-            return self.info(t("Сортировщик", "Sorter"), t("Библиотека не может лежать внутри папки с источником.", "The library cannot be inside the source folder."));
+            return self.info(t("Сортировщик", "The Sorter"), t("Библиотека не может лежать внутри папки с источником.", "The library cannot be inside the source folder."));
         }
         if !library.is_dir() && !create {
             self.dialog = Some(Dialog::CreateLibrary);
@@ -382,7 +382,7 @@ impl SortTab {
         self.fraction = Some(0.0);
         self.status = t("Ошибка.", "Error.").into();
         self.write(&tr!("Ошибка: {e}", "Error: {e}"));
-        self.info(t("Сортировщик", "Sorter"), e);
+        self.info(t("Сортировщик", "The Sorter"), e);
     }
 
     fn cancel(&mut self, status: &str) {
@@ -403,7 +403,7 @@ impl SortTab {
                 text += &tr!("\n\nНе удалось прочитать папок: {}, список в журнале.", "\n\nFolders that could not be read: {}, see the log.", source.errors.len());
                 self.write(&tr!("Не удалось прочитать:\n{}\n", "Could not read:\n{}\n", first(&source.errors)));
             }
-            return self.info(t("Сортировщик", "Sorter"), text);
+            return self.info(t("Сортировщик", "The Sorter"), text);
         }
         let Some(job) = &mut self.job else { return };
         (job.total, job.need) = (source.books, source.size.max(1));

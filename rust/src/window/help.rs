@@ -41,7 +41,7 @@ impl Help {
         if !self.open {
             return;
         }
-        let window = egui::ViewportBuilder::default().with_title(t("Справка — Сортировщик fb2", "Help — fb2 Sorter")).with_inner_size([940.0, 680.0]);
+        let window = egui::ViewportBuilder::default().with_title(t("Справка — Сортировщик fb2", "Help — The Sorter")).with_inner_size([940.0, 680.0]);
         ctx.show_viewport_immediate(Self::id(), window, |ui, _| {
             if ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
                 self.open = false;

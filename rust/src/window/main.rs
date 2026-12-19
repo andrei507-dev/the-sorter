@@ -59,6 +59,7 @@ struct Window {
     help: Help,
     colors: Option<Colors>,
     place: place::Place,
+    menu_shot: bool, // показать меню «Вид» на снимке
     wheel: f32, // сколько накрутили колёсиком с Ctrl
 }
 
@@ -66,7 +67,7 @@ impl Window {
     fn new(ctx: &egui::Context, set: Settings) -> Self {
         look::load_fonts(ctx);
         ctx.options_mut(|o| o.zoom_with_keyboard = false); // Ctrl и плюс меняют только шрифт
-        let look = set.get("look").and_then(look::by_key).unwrap_or(Look::ClaudeDark);
+        let look = set.get("look").and_then(look::by_key).unwrap_or(Look::Dark);
         look.apply(ctx, &set);
         let (ask, answers) = worker::start(ctx.clone());
         let mut search = Search::new();
@@ -95,6 +96,7 @@ impl Window {
             help: Help::default(),
             colors: None,
             place: Default::default(),
+            menu_shot: false,
             wheel: 1.0,
             set,
         }
@@ -248,6 +250,23 @@ impl Window {
             self.colors = Some(Colors::new(&self.set));
             ui.close();
         }
+        if self.look.is_modern() {
+            ui.separator();
+            ui.label(t("Цвет кнопок", "Button color"));
+            for a in &look::ACCENTS {
+                let on = a.key == look::accent().key;
+                let picked = ui.horizontal(|ui| {
+                    let high = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+                    let (dot, _) = ui.allocate_exact_size(egui::vec2(16.0, high), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 6.0, a.color);
+                    ui.selectable_label(on, t(a.ru, a.en)).clicked()
+                });
+                if picked.inner {
+                    self.set.save(&[("accent", a.key.into())]);
+                    self.look.apply(ui.ctx(), &self.set);
+                }
+            }
+        }
         ui.separator();
         // меню не закрывается, чтобы нажать несколько раз подряд
         let now = look::font_step(&self.set);
@@ -382,7 +401,7 @@ impl Window {
         }
         if self.ask_quit {
             let text = t("Сортировка ещё идёт. Остановить и выйти?", "Sorting is still running. Stop it and exit?");
-            match sort_tab::modal(ctx, self.look, t("Сортировщик", "Sorter"), text, t("Остановить и выйти", "Stop and exit"), Some(t("Продолжить", "Continue"))) {
+            match sort_tab::modal(ctx, self.look, t("Сортировщик", "The Sorter"), text, t("Остановить и выйти", "Stop and exit"), Some(t("Продолжить", "Continue"))) {
                 Some(true) => {
                     self.ask_quit = false;
                     self.sort.stop();
@@ -448,6 +467,9 @@ impl eframe::App for Window {
             }
         }
         self.help.ui(&ctx, self.look);
+        if self.menu_shot {
+            egui::Window::new("menu").show(&ctx, |ui| self.view_menu(ui));
+        }
         self.closing(&ctx);
         self.take_shot(&ctx);
     }
@@ -480,7 +502,7 @@ fn icon() -> egui::IconData {
 }
 
 fn title() -> &'static str {
-    t("Сортировщик fb2", "fb2 Sorter")
+    t("Сортировщик fb2", "The Sorter")
 }
 
 fn main() -> eframe::Result {

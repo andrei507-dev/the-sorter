@@ -1,7 +1,7 @@
 //! Снимок окна для проверки без мышки:
-//! --shot файл.bmp [--tab sort|favorites] [--query слова] [--genre жанр] [--series серия] [--look claude]
+//! --shot файл.bmp [--tab sort|favorites] [--query слова] [--genre жанр] [--series серия] [--look dark|light|usual] [--accent amber]
 //! [--start] начать сортировку, [--dry] пробный прогон, [--stop-after секунд] остановить, [--wait секунд] ждать до снимка,
-//! [--lang en] язык, [--help-page] открыть справку, [--colors] открыть выбор цветов.
+//! [--lang en] язык, [--help-page] открыть справку, [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
 
 use fb2sorter::lang::t;
 use crate::colors::Colors;
@@ -37,6 +37,10 @@ impl Window {
             sorting,
             stop_at: after.map(|s| Instant::now() + Duration::from_secs(s)),
         });
+        if let Some(a) = value("--accent") {
+            self.set.save(&[("accent", a)]);
+            self.look.apply(ctx, &self.set);
+        }
         if let Some(look) = value("--look").and_then(|l| look::by_key(&l)) {
             self.look = look;
             look.apply(ctx, &self.set);
@@ -48,6 +52,7 @@ impl Window {
             ctx.set_embed_viewports(!args.iter().any(|a| a == "--apart")); // на снимок попадает только главное окно
             self.help.show_topic(ctx, t("Поиск", "Search"));
         }
+        self.menu_shot = args.iter().any(|a| a == "--menu");
         if args.iter().any(|a| a == "--colors") {
             self.colors = Some(Colors::new(&self.set));
         }

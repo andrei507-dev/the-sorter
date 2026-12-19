@@ -82,7 +82,7 @@ impl Search {
         ui.horizontal(|ui| {
             ui.label(t("Автор, название или серия:", "Author, title or series:"));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let arrow = if self.side_open == look.is_claude() { "◂" } else { "▸" };
+                let arrow = if self.side_open == look.is_modern() { "◂" } else { "▸" };
                 if ui.button(tr!("Панель {arrow}", "Panel {arrow}")).clicked() {
                     self.side_open = !self.side_open;
                 }
@@ -129,9 +129,9 @@ impl Search {
         if !self.side_open {
             return false;
         }
-        // в виде «Claude» панель слева, как список разговоров
-        let mut panel = if look.is_claude() { Panel::left("side-left") } else { Panel::right("side") };
-        if look.is_claude() {
+        // в тёмном и светлом виде панель слева
+        let mut panel = if look.is_modern() { Panel::left("side-left") } else { Panel::right("side") };
+        if look.is_modern() {
             let fill = Color32::from_hex(look.palette().side).unwrap_or_default();
             panel = panel.frame(egui::Frame::side_top_panel(ui.style()).fill(fill));
         }

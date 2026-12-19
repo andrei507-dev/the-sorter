@@ -3,6 +3,7 @@
 use crate::place::text_scale;
 use crate::settings::Settings;
 use eframe::egui::{self, Color32, FontFamily, FontId, TextStyle};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const DEFAULT_COLORS: [&str; 3] = ["#ffffff", "#000000", "#cce4f7"]; // фон, текст, выбранная строка
 
@@ -31,20 +32,42 @@ pub fn load_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// Вид окна: привычный, с цветами из настроек Сортировщика, или в цветах Claude.
+/// Вид окна: тёмный, светлый или привычный, с цветами из настроек Сортировщика.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Look {
     Usual,
-    ClaudeLight,
-    ClaudeDark,
+    Light,
+    Dark,
 }
 
 /// Вид, его имя в настройках, название по-русски и по-английски.
 pub const LOOKS: [(Look, &str, &str, &str); 3] = [
+    (Look::Dark, "dark", "Тёмный", "Dark"),
+    (Look::Light, "light", "Светлый", "Light"),
     (Look::Usual, "usual", "Привычный", "Classic"),
-    (Look::ClaudeLight, "claude", "Claude, светлый", "Claude, light"),
-    (Look::ClaudeDark, "claude-dark", "Claude, тёмный", "Claude, dark"),
 ];
+
+/// Цвет главной кнопки, полоски и курсора. Здесь только те цвета, что видны и на тёмном, и на светлом.
+pub struct Accent {
+    pub key: &'static str,
+    pub ru: &'static str,
+    pub en: &'static str,
+    pub color: Color32,
+    text: Color32, // надпись на кнопке
+}
+
+const INK: Color32 = Color32::from_rgb(0x1a, 0x1d, 0x20);
+pub const ACCENTS: [Accent; 4] = [
+    Accent { key: "amber", ru: "Янтарный", en: "Amber", color: Color32::from_rgb(0xdd, 0x87, 0x24), text: INK },
+    Accent { key: "tangerine", ru: "Мандариновый", en: "Tangerine", color: Color32::from_rgb(0xfe, 0x86, 0x18), text: INK },
+    Accent { key: "orange", ru: "Апельсиновый", en: "Orange", color: Color32::from_rgb(0xfc, 0x6d, 0x23), text: INK },
+    Accent { key: "pumpkin", ru: "Тыквенный", en: "Pumpkin", color: Color32::from_rgb(0xcc, 0x59, 0x21), text: Color32::WHITE },
+];
+static CHOSEN: AtomicUsize = AtomicUsize::new(0); // какой из них выбран
+
+pub fn accent() -> &'static Accent {
+    &ACCENTS[CHOSEN.load(Ordering::Relaxed)]
+}
 
 /// Краски одного вида.
 pub struct Palette {
@@ -53,42 +76,43 @@ pub struct Palette {
     pub field: &'static str,  // списки и поля
     pub text: &'static str,
     pub weak: &'static str,   // второстепенный текст
-    pub chosen: &'static str, // выбранная строка
     pub button: &'static str,
     pub hover: &'static str,
     pub line: &'static str,
 }
 
-const CLAUDE_FONT: f32 = 16.0; // как текст переписки в Claude
-pub const ACCENT: Color32 = Color32::from_rgb(0xD9, 0x77, 0x57); // терракотовый
+const FONT: f32 = 16.0;
 
 const LIGHT: Palette = Palette {
-    back: "#faf9f5", side: "#f5f4ed", field: "#ffffff", text: "#141413", weak: "#73726c",
-    chosen: "#f0e4dc", button: "#f0eee6", hover: "#e8e6dc", line: "#e0ddd1",
+    back: "#f7f8f9", side: "#eef0f2", field: "#ffffff", text: "#16181b", weak: "#676d75",
+    button: "#e9ecef", hover: "#dfe3e7", line: "#d5dade",
 };
 const DARK: Palette = Palette {
-    back: "#262624", side: "#1f1e1d", field: "#30302e", text: "#faf9f5", weak: "#b0aea5",
-    chosen: "#4a3b34", button: "#3a3936", hover: "#45443f", line: "#45443f",
+    back: "#212428", side: "#1a1d20", field: "#2a2e33", text: "#f1f3f5", weak: "#a5acb4",
+    button: "#353a40", hover: "#41474e", line: "#3e444b",
 };
 
 impl Look {
-    pub fn is_claude(self) -> bool {
+    pub fn is_modern(self) -> bool {
         self != Look::Usual
     }
 
     pub fn palette(self) -> &'static Palette {
-        if self == Look::ClaudeDark { &DARK } else { &LIGHT }
+        if self == Look::Dark { &DARK } else { &LIGHT }
     }
 
     /// Цвета, размер шрифта и форма кнопок.
     pub fn apply(self, ctx: &egui::Context, set: &Settings) {
+        let chosen = ACCENTS.iter().position(|a| Some(a.key) == set.get("accent")).unwrap_or(0);
+        CHOSEN.store(chosen, Ordering::Relaxed);
+        let accent = accent().color;
         let hex = |s: &str| Color32::from_hex(s).unwrap_or_default();
         let (bg, fg) = (color(set.get("bg"), DEFAULT_COLORS[0]), color(set.get("fg"), DEFAULT_COLORS[1]));
-        let dark = if self.is_claude() { self == Look::ClaudeDark } else { bg.intensity() < 0.5 };
+        let dark = if self.is_modern() { self == Look::Dark } else { bg.intensity() < 0.5 };
         ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
         let points = set.get("font_size").and_then(|s| s.parse::<f32>().ok()).unwrap_or(10.0);
-        let size = if self.is_claude() {
-            CLAUDE_FONT * text_scale()
+        let size = if self.is_modern() {
+            FONT * text_scale()
         } else {
             points * 96.0 / 72.0 // пункты Windows -> точки экрана
         };
@@ -106,7 +130,7 @@ impl Look {
             st.interaction.selectable_labels = false;
             st.visuals = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
             let v = &mut st.visuals;
-            if !self.is_claude() {
+            if !self.is_modern() {
                 v.selection.bg_fill = color(set.get("sel"), DEFAULT_COLORS[2]);
                 v.selection.stroke.color = fg;
                 v.extreme_bg_color = bg;
@@ -120,10 +144,10 @@ impl Look {
             v.extreme_bg_color = hex(p.field);
             v.override_text_color = Some(hex(p.text));
             v.weak_text_color = Some(hex(p.weak));
-            v.selection.bg_fill = hex(p.chosen);
-            v.selection.stroke = egui::Stroke::new(1.0, ACCENT);
-            v.text_cursor.stroke.color = ACCENT;
-            v.menu_corner_radius = 10.into();
+            v.selection.bg_fill = hex(p.field).lerp_to_gamma(accent, 0.2); // выбранная строка
+            v.selection.stroke = egui::Stroke::new(1.0, accent);
+            v.text_cursor.stroke.color = accent;
+            v.menu_corner_radius = 7.into();
             let w = &mut v.widgets;
             w.noninteractive.bg_stroke.color = hex(p.line); // разделители
             for (state, fill) in [(&mut w.inactive, p.button), (&mut w.hovered, p.hover), (&mut w.active, p.hover), (&mut w.open, p.hover)] {
@@ -131,27 +155,27 @@ impl Look {
                 state.weak_bg_fill = hex(fill);
                 state.bg_stroke = egui::Stroke::new(1.0, hex(p.line));
                 state.fg_stroke.color = hex(p.text);
-                state.corner_radius = 9.into();
+                state.corner_radius = 6.into();
                 state.expansion = 0.0;
             }
         });
     }
 
-    /// Главная кнопка вкладки, у Claude терракотовая, как «Отправить».
+    /// Главная кнопка вкладки.
     pub fn main_button(self, text: &str) -> egui::Button<'_> {
-        if self.is_claude() {
-            egui::Button::new(egui::RichText::new(text).color(Color32::WHITE)).fill(ACCENT)
+        if self.is_modern() {
+            egui::Button::new(egui::RichText::new(text).color(accent().text)).fill(accent().color)
         } else {
             egui::Button::new(text)
         }
     }
 
-    /// Подложка списка и аннотации: у Claude со скруглёнными углами и тонкой рамкой.
+    /// Подложка списка и аннотации, в тёмном и светлом виде со скруглёнными углами и тонкой рамкой.
     pub fn card(self, ui: &egui::Ui) -> egui::Frame {
         let v = ui.visuals();
         let card = egui::Frame::new().fill(v.extreme_bg_color);
-        if self.is_claude() {
-            card.corner_radius(10).stroke(v.widgets.noninteractive.bg_stroke)
+        if self.is_modern() {
+            card.corner_radius(7).stroke(v.widgets.noninteractive.bg_stroke)
         } else {
             card
         }
@@ -161,8 +185,8 @@ impl Look {
     pub fn bar(self, ui: &mut egui::Ui, fraction: f32, width: Option<f32>) {
         let fill = if fraction <= 0.0 {
             Color32::TRANSPARENT // иначе в начале полоски видна точка
-        } else if self.is_claude() {
-            ACCENT
+        } else if self.is_modern() {
+            accent().color
         } else {
             ui.visuals().selection.bg_fill
         };

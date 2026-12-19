@@ -112,7 +112,7 @@ impl BookList {
                     let year = if b.year.is_empty() { String::new() } else { format!(" ({})", b.year) };
                     let text = if b.annotation.is_empty() { t("Аннотации нет.", "No annotation.") } else { &b.annotation };
                     let mut title = RichText::new(format!("{} — {}{year}", b.author, b.title)).strong();
-                    if look.is_claude() {
+                    if look.is_modern() {
                         title = title.family(FontFamily::Name("title".into())).heading();
                     }
                     ui.add(Label::new(title).selectable(true).wrap());
@@ -135,7 +135,7 @@ impl BookList {
     }
 
     fn rows(&mut self, ui: &mut egui::Ui, favs: &HashSet<String>) -> Option<Action> {
-        // текст выбранной строки обычного цвета, иначе терракотовый на бежевом плохо читается
+        // текст выбранной строки обычного цвета, иначе цветной на цветном плохо читается
         let text = ui.visuals().text_color();
         ui.visuals_mut().selection.stroke.color = text;
         let height = ui.text_style_height(&TextStyle::Body) + 6.0;
