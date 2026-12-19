@@ -65,12 +65,12 @@ fn sort(args: Vec<OsString>) -> index::Result<()> {
     let mut src = source::Source::new(&input);
     src.scan(&|_| {}, &|| false)?;
     println!("Книг найдено: {}", src.books);
-    let progress = |n: usize, name: &str, _: u64| {
-        if n % 500 == 0 && !name.is_empty() {
+    let progress = |n: usize, _: &str, _: u64| {
+        if n % 500 == 0 {
             println!("  обработано {n}...");
         }
     };
-    let (stats, report) = sorting::run(&src, &output, &opt, &|_, _| {}, &progress, &|| false)?;
+    let (stats, report) = sorting::run(&src, &output, &opt, &|_, _| {}, &progress, &|_, _| {}, &|| false)?;
     if !opt.dry_run {
         index::Index::open(&source::long_path(&output))?.update(&|_, _| {}, &|| false)?; // новые книги сразу видны в поиске
     }

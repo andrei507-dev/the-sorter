@@ -296,43 +296,67 @@ impl Library<'_> {
     }
 
     /// Файлы «Серия ….txt»: список книг по порядку, годы и короткие аннотации.
-    fn write_series(&mut self) -> io::Result<()> {
-        for (folder, name, mut books) in std::mem::take(&mut self.series) {
-            let dir = self.root.join(&folder);
-            if !self.dry_run && dir.is_dir() {
-                // пересобираем по всей папке автора, чтобы учесть книги из прошлых запусков
-                let all = scan_series(&dir, &name)?;
-                if !all.is_empty() {
-                    books = all;
-                }
-            }
-            if books.len() < 2 {
-                continue; // одна книга — обычно издательская серия, файл не нужен
-            }
-            let number = |b: &SeriesBook| match b.num.as_str() {
-                "" => 1_000_000,
-                n => n.parse().unwrap_or(u128::MAX),
-            };
-            books.sort_by(|a, b| (number(a), &a.title).cmp(&(number(b), &b.title)));
-            let mut lines = vec![format!("Серия: {name}"), format!("Книг в папке: {}", books.len()), String::new()];
-            for b in &books {
-                let num = if b.num.is_empty() { "—  ".to_string() } else { format!("{}. ", b.num) };
-                let year = if b.year.is_empty() { String::new() } else { format!(" ({})", b.year) };
-                lines.push(format!("{num}{}{year}", b.title));
-                lines.push(format!("    Файл: {}", b.file));
-                if !b.annotation.is_empty() {
-                    lines.push(format!("    {}", shorten(&b.annotation)));
-                }
-                lines.push(String::new());
-            }
-            if !self.dry_run {
-                let path = dir.join(names::safe_name(&format!("Серия {name}"), 100) + ".txt");
-                std::fs::write(path, format!("\u{feff}{}", lines.join("\r\n")))?;
-            }
-            self.stats.series_files += 1;
+    /// Папку автора читаем один раз, даже если серий в ней много, а папки делим между ядрами.
+    fn write_series(&mut self, progress: &dyn Fn(usize, usize)) -> io::Result<()> {
+        let mut folders: Vec<(PathBuf, Vec<(String, Vec<SeriesBook>)>)> = Vec::new();
+        let mut at = HashMap::new();
+        for (folder, name, books) in std::mem::take(&mut self.series) {
+            let i = *at.entry(lower(&folder)).or_insert_with(|| {
+                folders.push((folder, Vec::new()));
+                folders.len() - 1
+            });
+            folders[i].1.push((name, books));
+        }
+        let total = folders.len();
+        progress(0, total);
+        let mut done = 0;
+        while !folders.is_empty() {
+            let part: Vec<_> = folders.drain(..folders.len().min(32)).collect();
+            done += part.len();
+            let root = self.root;
+            let dry_run = self.dry_run;
+            let written: io::Result<Vec<usize>> =
+                part.into_par_iter().map(|(folder, series)| write_folder(&root.join(folder), series, dry_run)).collect();
+            self.stats.series_files += written?.iter().sum::<usize>();
+            progress(done, total);
         }
         Ok(())
     }
+}
+
+/// Списки всех нужных серий одной папки. Возвращает, сколько их получилось.
+fn write_folder(dir: &Path, series: Vec<(String, Vec<SeriesBook>)>, dry_run: bool) -> io::Result<usize> {
+    // пересобираем по всей папке автора, чтобы учесть книги из прошлых запусков
+    let mut all = if !dry_run && dir.is_dir() { scan_series(dir, &series)? } else { HashMap::new() };
+    let mut files = 0;
+    for (name, books) in series {
+        let mut books = all.remove(&name).unwrap_or(books);
+        if books.len() < 2 {
+            continue; // одна книга — обычно издательская серия, файл не нужен
+        }
+        let number = |b: &SeriesBook| match b.num.as_str() {
+            "" => 1_000_000,
+            n => n.parse().unwrap_or(u128::MAX),
+        };
+        books.sort_by(|a, b| (number(a), &a.title).cmp(&(number(b), &b.title)));
+        let mut lines = vec![format!("Серия: {name}"), format!("Книг в папке: {}", books.len()), String::new()];
+        for b in &books {
+            let num = if b.num.is_empty() { "—  ".to_string() } else { format!("{}. ", b.num) };
+            let year = if b.year.is_empty() { String::new() } else { format!(" ({})", b.year) };
+            lines.push(format!("{num}{}{year}", b.title));
+            lines.push(format!("    Файл: {}", b.file));
+            if !b.annotation.is_empty() {
+                lines.push(format!("    {}", shorten(&b.annotation)));
+            }
+            lines.push(String::new());
+        }
+        if !dry_run {
+            let path = dir.join(names::safe_name(&format!("Серия {name}"), 100) + ".txt");
+            std::fs::write(path, format!("\u{feff}{}", lines.join("\r\n")))?;
+        }
+        files += 1;
+    }
+    Ok(files)
 }
 
 /// Аннотация до 400 знаков, обрезается по целому слову.
@@ -343,17 +367,21 @@ fn shorten(ann: &str) -> String {
     }
 }
 
-fn scan_series(dir: &Path, name: &str) -> io::Result<Vec<SeriesBook>> {
-    let mut out = Vec::new();
-    for e in std::fs::read_dir(dir)? {
-        let path = e?.path();
-        let file = name_of(&path);
+/// Книги нужных серий в папке, по сериям.
+fn scan_series(dir: &Path, series: &[(String, Vec<SeriesBook>)]) -> io::Result<HashMap<String, Vec<SeriesBook>>> {
+    let paths: Vec<PathBuf> = std::fs::read_dir(dir)?.map(|e| Ok(e?.path())).collect::<io::Result<_>>()?;
+    let read = |path: &PathBuf| -> io::Result<Option<(String, SeriesBook)>> {
+        let file = name_of(path);
         if !file.to_lowercase().ends_with(".fb2") {
-            continue;
+            return Ok(None);
         }
-        if let Some(b) = fb2::parse(&read_head(&path)?).filter(|b| b.series == name) {
-            out.push(SeriesBook { num: b.series_num, title: b.title, year: b.year, file, annotation: b.annotation });
-        }
+        let book = fb2::parse(&read_head(path)?).filter(|b| series.iter().any(|s| s.0 == b.series));
+        Ok(book.map(|b| (b.series, SeriesBook { num: b.series_num, title: b.title, year: b.year, file, annotation: b.annotation })))
+    };
+    let found: Vec<Option<(String, SeriesBook)>> = paths.par_iter().map(read).collect::<io::Result<_>>()?;
+    let mut out: HashMap<String, Vec<SeriesBook>> = HashMap::new();
+    for (name, book) in found.into_iter().flatten() {
+        out.entry(name).or_default().push(book);
     }
     Ok(out)
 }
@@ -392,8 +420,8 @@ fn prepare_all(source: &Source, opt: &Options, send: mpsc::SyncSender<Vec<Prepar
 }
 
 /// Раскладывает книги. indexing(готово, всего) — ход обновления индекса перед сортировкой,
-/// progress(обработано, имя, байт) вызывается после каждой (пустое имя — книги разложены,
-/// пишутся списки серий), stop() -> true прерывает.
+/// progress(обработано, имя, байт) вызывается после каждой, listing(готово, всего) —
+/// когда книги разложены и обновляются списки серий в папках, stop() -> true прерывает.
 /// Возвращает итоги и путь отчёта (он создаётся только при пробном прогоне).
 pub fn run(
     source: &Source,
@@ -401,6 +429,7 @@ pub fn run(
     opt: &Options,
     indexing: &dyn Fn(usize, usize),
     progress: &dyn Fn(usize, &str, u64),
+    listing: &dyn Fn(usize, usize),
     stop: &dyn Fn() -> bool,
 ) -> io::Result<(Stats, Option<PathBuf>)> {
     let root = crate::source::long_path(root);
@@ -455,8 +484,7 @@ pub fn run(
         }
         Ok(())
     })?;
-    progress(lib.stats.total, "", lib.stats.bytes_total);
-    lib.write_series()?;
+    lib.write_series(listing)?;
     if let Some(w) = report {
         w.finish()?;
     }

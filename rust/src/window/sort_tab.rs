@@ -21,6 +21,7 @@ enum Msg {
     Scanned(Option<Source>), // None — остановили во время просмотра
     Indexing(usize, usize),
     Progress { done: usize, bytes: u64, name: String },
+    Listing(usize, usize), // книги разложены, обновляются списки серий
     Done(Box<Stats>, Option<PathBuf>),
     Failed(String),
 }
@@ -327,6 +328,11 @@ impl SortTab {
                         self.status = format!("Проверяю, какие книги уже есть в библиотеке…{n}");
                     }
                 }
+                Ok(Msg::Listing(done, total)) => {
+                    last = None;
+                    self.fraction = Some(done as f32 / total.max(1) as f32);
+                    self.status = format!("Книги разложены. Обновляю списки серий: папок {done} из {total}");
+                }
                 Ok(Msg::Done(stats, report)) => return self.finish(*stats, report),
                 Ok(Msg::Failed(e)) => {
                     self.failed(e);
@@ -345,8 +351,6 @@ impl SortTab {
             self.fraction = Some(done as f32 / job.total.max(1) as f32);
             if job.stopping {
                 // не затираем «Останавливаю…»
-            } else if name.is_empty() {
-                self.status = "Книги разложены, обновляю списки серий…".into();
             } else {
                 let left = eta(job.started.elapsed().as_secs_f64(), bytes, job.need);
                 self.status = format!("{done} из {}{left} · {}", job.total, names::file_name(&name));
@@ -446,7 +450,8 @@ impl SortTab {
         job.messages = in_thread(ctx, move |send| {
             let indexing = |done, total| drop(send.send(Msg::Indexing(done, total)));
             let progress = |done, name: &str, bytes| drop(send.send(Msg::Progress { done, bytes, name: name.into() }));
-            match sorting::run(&source, &library, &opt, &indexing, &progress, &|| stop.load(Ordering::Relaxed)) {
+            let listing = |done, total| drop(send.send(Msg::Listing(done, total)));
+            match sorting::run(&source, &library, &opt, &indexing, &progress, &listing, &|| stop.load(Ordering::Relaxed)) {
                 Ok((stats, report)) => Msg::Done(Box::new(stats), report),
                 Err(e) => Msg::Failed(e.to_string()),
             }
