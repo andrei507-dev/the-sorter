@@ -39,10 +39,11 @@ pub enum Look {
     ClaudeDark,
 }
 
-pub const LOOKS: [(Look, &str, &str); 3] = [
-    (Look::Usual, "usual", "Привычный"),
-    (Look::ClaudeLight, "claude", "Claude, светлый"),
-    (Look::ClaudeDark, "claude-dark", "Claude, тёмный"),
+/// Вид, его имя в настройках, название по-русски и по-английски.
+pub const LOOKS: [(Look, &str, &str, &str); 3] = [
+    (Look::Usual, "usual", "Привычный", "Classic"),
+    (Look::ClaudeLight, "claude", "Claude, светлый", "Claude, light"),
+    (Look::ClaudeDark, "claude-dark", "Claude, тёмный", "Claude, dark"),
 ];
 
 /// Краски одного вида.

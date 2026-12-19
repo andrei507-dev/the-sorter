@@ -1,5 +1,6 @@
 //! Вопросы к индексу задаёт отдельный поток, чтобы окно не замирало.
 
+use fb2sorter::lang::t;
 use eframe::egui;
 use fb2sorter::index::{Entry, Filter, Index, Result};
 use fb2sorter::source::long_path;
@@ -95,7 +96,7 @@ fn run(questions: Receiver<Ask>, mut out: Out) {
 
 fn open(library: &Path) -> Result<Index> {
     if !library.is_dir() {
-        return Err("папка библиотеки не найдена, укажите её на вкладке «Сортировка»".into());
+        return Err(t("папка библиотеки не найдена, укажите её на вкладке «Сортировка»", "the library folder was not found, set it on the Sorting tab").into());
     }
     Index::open(&long_path(library))
 }

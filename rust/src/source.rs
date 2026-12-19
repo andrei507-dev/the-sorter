@@ -1,5 +1,6 @@
 //! Откуда берём книги: папка с подпапками, архив zip или один файл fb2. Только чтение.
 
+use crate::tr;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::windows::fs::FileExt;
@@ -108,7 +109,7 @@ impl Item {
     pub fn read(&self) -> io::Result<Vec<u8>> {
         match &self.place {
             Place::File(p) => retry(|| std::fs::read(p)),
-            Place::Broken(e) => Err(bad(format!("архив не открывается: {e}"))),
+            Place::Broken(e) => Err(bad(tr!("архив не открывается: {e}", "the archive cannot be opened: {e}"))),
             Place::Zip { path, index, archive } => {
                 if let Some(z) = archive {
                     match unzip(z.clone(), *index, self.size) {
@@ -190,7 +191,7 @@ impl Source {
             let mut entries = match list {
                 Ok(v) => v,
                 Err(e) => {
-                    self.errors.push(format!("{}: папка не читается: {e}", self.shown(&folder)));
+                    self.errors.push(tr!("{}: папка не читается: {e}", "{}: the folder cannot be read: {e}", self.shown(&folder)));
                     continue;
                 }
             };

@@ -1,5 +1,8 @@
 //! Вкладка «Сортировка»: откуда брать книги, куда класть, ход работы и журнал.
 
+use fb2sorter::genres::{self, shown};
+use fb2sorter::lang::{english, t};
+use fb2sorter::tr;
 use crate::look::Look;
 use crate::search::text_field;
 use crate::settings::{self, Settings};
@@ -79,7 +82,7 @@ impl SortTab {
             dry: false,
             min_pages: set.get("min_pages").and_then(|s| s.parse().ok()).unwrap_or(text::SMALL_PAGES),
             sections: sections.map(|s| s.split('|').map(String::from).collect()),
-            status: "Выберите, откуда брать книги и где библиотека.".into(),
+            status: Self::hello(),
             log: String::new(),
             report: None,
             fraction: Some(0.0),
@@ -101,8 +104,20 @@ impl SortTab {
         if let Some(job) = &mut self.job {
             job.stopping = true;
             job.stop.store(true, Ordering::Relaxed);
-            self.status = "Останавливаю после текущей книги…".into();
+            self.status = t("Останавливаю после текущей книги…", "Stopping after the current book…").into();
         }
+    }
+
+    /// Язык поменяли: прежняя строка состояния осталась на другом языке.
+    pub fn new_language(&mut self) {
+        if !self.running() {
+            self.status = Self::hello();
+            self.fraction = Some(0.0);
+        }
+    }
+
+    fn hello() -> String {
+        t("Выберите, откуда брать книги и где библиотека.", "Choose where to take books from and where the library is.").into()
     }
 
     fn info(&mut self, title: &str, text: impl Into<String>) {
@@ -119,15 +134,15 @@ impl SortTab {
     pub fn ui(&mut self, ui: &mut egui::Ui, look: Look, set: &mut Settings) {
         let free = !self.running();
         egui::Grid::new("paths").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-            ui.label("Откуда брать книги:");
+            ui.label(t("Откуда брать книги:", "Take books from:"));
             let mut picked = None;
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled(free, egui::Button::new("Папка…")).clicked() {
-                    picked = dialog_at(&self.source).set_title("Папка с книгами и архивами").pick_folder();
+                if ui.add_enabled(free, egui::Button::new(t("Папка…", "Folder…"))).clicked() {
+                    picked = dialog_at(&self.source).set_title(t("Папка с книгами и архивами", "Folder with books and archives")).pick_folder();
                 }
-                if ui.add_enabled(free, egui::Button::new("Файл…")).clicked() {
-                    let d = dialog_at(&self.source).set_title("Архив или книга");
-                    picked = d.add_filter("Книги и архивы", &["zip", "fb2"]).add_filter("Все файлы", &["*"]).pick_file();
+                if ui.add_enabled(free, egui::Button::new(t("Файл…", "File…"))).clicked() {
+                    let d = dialog_at(&self.source).set_title(t("Архив или книга", "Archive or book"));
+                    picked = d.add_filter(t("Книги и архивы", "Books and archives"), &["zip", "fb2"]).add_filter(t("Все файлы", "All files"), &["*"]).pick_file();
                 }
                 text_field(ui, &mut self.source, free);
             });
@@ -136,10 +151,10 @@ impl SortTab {
             }
             ui.end_row();
 
-            ui.label("Где библиотека:");
+            ui.label(t("Где библиотека:", "Library folder:"));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled(free, egui::Button::new("Папка…")).clicked() {
-                    let title = "Папка библиотеки (можно создать новую)";
+                if ui.add_enabled(free, egui::Button::new(t("Папка…", "Folder…"))).clicked() {
+                    let title = t("Папка библиотеки (можно создать новую)", "Library folder (you can create a new one)");
                     picked = dialog_at(&self.library).set_title(title).pick_folder();
                 }
                 text_field(ui, &mut self.library, free);
@@ -151,16 +166,16 @@ impl SortTab {
         });
 
         ui.add_space(4.0);
-        ui.add_enabled(free, egui::Checkbox::new(&mut self.dry, "Пробный прогон: создать отчёт, книги не копировать"));
+        ui.add_enabled(free, egui::Checkbox::new(&mut self.dry, t("Пробный прогон: создать отчёт, книги не копировать", "Dry run: create a report, do not copy books")));
         ui.horizontal(|ui| {
-            ui.label("Не брать книги короче");
+            ui.label(t("Не брать книги короче", "Skip books shorter than"));
             ui.add_enabled(free, egui::DragValue::new(&mut self.min_pages).range(0..=100));
-            ui.label("стр. (0 — брать все), мусор не берётся всегда");
+            ui.label(t("стр. (0 — брать все), мусор не берётся всегда", "pages (0 = take all), junk is always skipped"));
         });
         ui.horizontal(|ui| {
-            ui.label("Какие жанры брать:");
+            ui.label(t("Какие жанры брать:", "Genres to take:"));
             ui.label(RichText::new(self.sections_text()).strong());
-            if ui.add_enabled(free, egui::Button::new("Выбрать…")).clicked() {
+            if ui.add_enabled(free, egui::Button::new(t("Выбрать…", "Choose…"))).clicked() {
                 let all = || names::all_sections().into_iter().map(String::from).collect();
                 self.dialog = Some(Dialog::Sections(self.sections.clone().unwrap_or_else(all)));
             }
@@ -168,21 +183,21 @@ impl SortTab {
 
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.add_enabled(free, look.main_button("Сортировать")).clicked() {
+            if ui.add_enabled(free, look.main_button(t("Сортировать", "Sort"))).clicked() {
                 self.start(ui.ctx(), set, false);
             }
             let stopping = self.job.as_ref().is_some_and(|j| j.stopping);
-            if ui.add_enabled(!free && !stopping, egui::Button::new("Остановить")).clicked() {
+            if ui.add_enabled(!free && !stopping, egui::Button::new(t("Остановить", "Stop"))).clicked() {
                 self.stop();
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled(self.report.is_some(), egui::Button::new("Открыть отчёт")).clicked() {
+                if ui.add_enabled(self.report.is_some(), egui::Button::new(t("Открыть отчёт", "Open report"))).clicked() {
                     self.report.iter().for_each(|p| open_path(p));
                 }
-                if ui.button("Открыть библиотеку").clicked() {
+                if ui.button(t("Открыть библиотеку", "Open library")).clicked() {
                     match self.library_path() {
                         p if p.is_dir() => open_path(&p),
-                        _ => self.info("Сортировщик", "Такой папки пока нет."),
+                        _ => self.info(t("Сортировщик", "Sorter"), t("Такой папки пока нет.", "This folder does not exist yet.")),
                     }
                 }
             });
@@ -200,7 +215,7 @@ impl SortTab {
             ScrollArea::vertical().id_salt("log").auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 let log = ui.add(Label::new(&self.log).selectable(true).wrap());
                 log.context_menu(|ui| {
-                    if ui.button("Скопировать весь журнал").clicked() {
+                    if ui.button(t("Скопировать весь журнал", "Copy the whole log")).clicked() {
                         ui.ctx().copy_text(self.log.clone());
                         ui.close();
                     }
@@ -210,22 +225,23 @@ impl SortTab {
     }
 
     fn sections_text(&self) -> String {
-        let Some(chosen) = &self.sections else { return "все".into() };
+        let Some(chosen) = &self.sections else { return t("все", "all").into() };
         let names: Vec<_> = names::all_sections().into_iter().filter(|n| chosen.contains(*n)).collect();
-        let more = if names.len() > 3 { format!(" и ещё {}", names.len() - 3) } else { String::new() };
-        names[..names.len().min(3)].join(", ") + &more
+        let more = if names.len() > 3 { tr!(" и ещё {}", " and {} more", names.len() - 3) } else { String::new() };
+        let names: Vec<_> = names.iter().take(3).map(|n| shown(n)).collect();
+        names.join(", ") + &more
     }
 
     /// Вопрос или сообщение поверх окна.
     pub fn dialogs(&mut self, ctx: &egui::Context, look: Look, set: &mut Settings) {
         let Some(mut dialog) = self.dialog.take() else { return };
         let answer = match &mut dialog {
-            Dialog::Info { title, text } => modal(ctx, look, title, text, "Понятно", None),
+            Dialog::Info { title, text } => modal(ctx, look, title, text, t("Понятно", "OK"), None),
             Dialog::CreateLibrary => {
-                let text = format!("Папки нет. Создать библиотеку здесь?\n{}", self.library.trim());
-                modal(ctx, look, "Сортировщик", &text, "Создать", Some("Отмена"))
+                let text = tr!("Папки нет. Создать библиотеку здесь?\n{}", "The folder does not exist. Create the library here?\n{}", self.library.trim());
+                modal(ctx, look, t("Сортировщик", "Sorter"), &text, t("Создать", "Create"), Some(t("Отмена", "Cancel")))
             }
-            Dialog::LowSpace(text) => modal(ctx, look, "Сортировщик", text, "Всё равно начать", Some("Отмена")),
+            Dialog::LowSpace(text) => modal(ctx, look, t("Сортировщик", "Sorter"), text, t("Всё равно начать", "Start anyway"), Some(t("Отмена", "Cancel"))),
             Dialog::Sections(chosen) => sections_dialog(ctx, look, chosen),
         };
         match (dialog, answer) {
@@ -252,14 +268,14 @@ impl SortTab {
         }
         let (source, library) = (PathBuf::from(self.source.trim()), self.library_path());
         if self.source.trim().is_empty() || !source.exists() {
-            return self.info("Сортировщик", format!("Источник не найден:\n{}", source.display()));
+            return self.info(t("Сортировщик", "Sorter"), tr!("Источник не найден:\n{}", "Source not found:\n{}", source.display()));
         }
         if self.library.trim().is_empty() {
-            return self.info("Сортировщик", "Укажите папку библиотеки.");
+            return self.info(t("Сортировщик", "Sorter"), t("Укажите папку библиотеки.", "Set the library folder."));
         }
         let lower = |p: &Path| PathBuf::from(long_path(p).to_string_lossy().to_lowercase());
         if lower(&library).starts_with(lower(&source)) {
-            return self.info("Сортировщик", "Библиотека не может лежать внутри папки с источником.");
+            return self.info(t("Сортировщик", "Sorter"), t("Библиотека не может лежать внутри папки с источником.", "The library cannot be inside the source folder."));
         }
         if !library.is_dir() && !create {
             self.dialog = Some(Dialog::CreateLibrary);
@@ -299,7 +315,7 @@ impl SortTab {
             need: 1,
         });
         self.fraction = None;
-        self.status = "Просматриваю источник…".into();
+        self.status = t("Просматриваю источник…", "Scanning the source…").into();
     }
 
     /// Читает сообщения рабочего потока. indexing — «Поиск» сейчас обновляет индекс.
@@ -314,8 +330,9 @@ impl SortTab {
                 Ok(Msg::Seen { folders, books, size }) => {
                     let sec = job.started.elapsed().as_secs();
                     if !job.stopping {
-                        self.status = format!(
+                        self.status = tr!(
                             "Просматриваю источник: папок {folders}, найдено книг {books} ({}), прошло {}:{:02}",
+                            "Scanning the source: folders {folders}, books found {books} ({}), elapsed {}:{:02}",
                             gb(size as i64), sec / 60, sec % 60
                         );
                     }
@@ -324,14 +341,14 @@ impl SortTab {
                 Ok(Msg::Indexing(done, total)) => {
                     job.started = Instant::now(); // время сортировки считаем после проверки
                     if !job.stopping {
-                        let n = if total > 0 { format!(" {done} из {total} новых") } else { String::new() };
-                        self.status = format!("Проверяю, какие книги уже есть в библиотеке…{n}");
+                        let n = if total > 0 { tr!(" {done} из {total} новых", " {done} of {total} new") } else { String::new() };
+                        self.status = tr!("Проверяю, какие книги уже есть в библиотеке…{n}", "Checking which books are already in the library…{n}");
                     }
                 }
                 Ok(Msg::Listing(done, total)) => {
                     last = None;
                     self.fraction = Some(done as f32 / total.max(1) as f32);
-                    self.status = format!("Книги разложены. Обновляю списки серий: папок {done} из {total}");
+                    self.status = tr!("Книги разложены. Обновляю списки серий: папок {done} из {total}", "Books are in place. Updating series lists: folders {done} of {total}");
                 }
                 Ok(Msg::Done(stats, report)) => return self.finish(*stats, report),
                 Ok(Msg::Failed(e)) => {
@@ -342,7 +359,7 @@ impl SortTab {
                 // пока ждём ответа или индекса, потока нет, и это не ошибка
                 Err(TryRecvError::Disconnected) if matches!(job.phase, Phase::AskSpace(_) | Phase::WaitIndex(_)) => break,
                 Err(TryRecvError::Disconnected) => {
-                    self.failed("Работа неожиданно прервалась.".into());
+                    self.failed(t("Работа неожиданно прервалась.", "The work stopped unexpectedly.").into());
                     return None;
                 }
             }
@@ -353,7 +370,7 @@ impl SortTab {
                 // не затираем «Останавливаю…»
             } else {
                 let left = eta(job.started.elapsed().as_secs_f64(), bytes, job.need);
-                self.status = format!("{done} из {}{left} · {}", job.total, names::file_name(&name));
+                self.status = tr!("{done} из {}{left} · {}", "{done} of {}{left} · {}", job.total, names::file_name(&name));
             }
         }
         self.sort_when_ready(ctx, indexing);
@@ -363,9 +380,9 @@ impl SortTab {
     fn failed(&mut self, e: String) {
         self.job = None;
         self.fraction = Some(0.0);
-        self.status = "Ошибка.".into();
-        self.write(&format!("Ошибка: {e}"));
-        self.info("Сортировщик", e);
+        self.status = t("Ошибка.", "Error.").into();
+        self.write(&tr!("Ошибка: {e}", "Error: {e}"));
+        self.info(t("Сортировщик", "Sorter"), e);
     }
 
     fn cancel(&mut self, status: &str) {
@@ -377,24 +394,25 @@ impl SortTab {
     /// Источник просмотрен: проверяем, есть ли книги и хватит ли места.
     fn scanned(&mut self, source: Option<Source>) {
         let Some(source) = source else {
-            return self.cancel("Остановлено во время просмотра источника. Книги не копировались.");
+            return self.cancel(t("Остановлено во время просмотра источника. Книги не копировались.", "Stopped while scanning the source. No books were copied."));
         };
         if source.books == 0 {
-            self.cancel("Книг не найдено.");
-            let mut text = "В источнике не нашлось книг fb2 или fb2.zip.".to_string();
+            self.cancel(t("Книг не найдено.", "No books found."));
+            let mut text = t("В источнике не нашлось книг fb2 или fb2.zip.", "No fb2 or fb2.zip books were found in the source.").to_string();
             if !source.errors.is_empty() {
-                text += &format!("\n\nНе удалось прочитать папок: {}, список в журнале.", source.errors.len());
-                self.write(&format!("Не удалось прочитать:\n{}\n", first(&source.errors)));
+                text += &tr!("\n\nНе удалось прочитать папок: {}, список в журнале.", "\n\nFolders that could not be read: {}, see the log.", source.errors.len());
+                self.write(&tr!("Не удалось прочитать:\n{}\n", "Could not read:\n{}\n", first(&source.errors)));
             }
-            return self.info("Сортировщик", text);
+            return self.info(t("Сортировщик", "Sorter"), text);
         }
         let Some(job) = &mut self.job else { return };
         (job.total, job.need) = (source.books, source.size.max(1));
         let free = disk_space(&job.library).map(|(_, free, _)| free);
         match free {
             Some(free) if !job.dry && source.size as f64 * 1.05 > free as f64 => {
-                let text = format!(
+                let text = tr!(
                     "Места может не хватить.\nКниги займут до {}, а свободно {}.",
+                    "There may not be enough space.\nThe books need up to {}, and {} is free.",
                     gb(source.size as i64), gb(free as i64)
                 );
                 job.phase = Phase::AskSpace(source);
@@ -406,7 +424,7 @@ impl SortTab {
 
     fn space_answer(&mut self, yes: bool) {
         if !yes {
-            return self.cancel("Отменено: мало места на диске.");
+            return self.cancel(t("Отменено: мало места на диске.", "Cancelled: not enough disk space."));
         }
         if let Some(job) = &mut self.job {
             if let Phase::AskSpace(source) = std::mem::replace(&mut job.phase, Phase::Scan) {
@@ -422,27 +440,28 @@ impl SortTab {
         }
         if job.stopping {
             self.dialog = None;
-            return self.cancel("Остановлено. Книги не копировались.");
+            return self.cancel(t("Остановлено. Книги не копировались.", "Stopped. No books were copied."));
         }
         if matches!(job.phase, Phase::AskSpace(_)) {
             return;
         }
         if indexing {
-            self.status = "Жду, пока обновится индекс (ход виден внизу окна)…".into();
+            self.status = t("Жду, пока обновится индекс (ход виден внизу окна)…", "Waiting for the index update (see the bottom of the window)…").into();
             return;
         }
         let Phase::WaitIndex(source) = std::mem::replace(&mut job.phase, Phase::Sort) else { return };
-        let mut text = format!(
+        let mut text = tr!(
             "Источник: {}\nБиблиотека: {}\nКниг найдено: {}\nРазмер в распакованном виде (вместе с мусором): {}",
+            "Source: {}\nLibrary: {}\nBooks found: {}\nUnpacked size (including junk): {}",
             job.source.display(), job.library.display(), source.books, gb(source.size as i64)
         );
         if job.dry {
-            text += "\nПробный прогон, книги не копируются.";
+            text += t("\nПробный прогон, книги не копируются.", "\nDry run, books are not copied.");
         }
         if let Some(s) = &job.sections {
-            let mut v: Vec<_> = s.iter().map(String::as_str).collect();
+            let mut v: Vec<_> = s.iter().map(|n| shown(n)).collect();
             v.sort();
-            text += &format!("\nБерём жанры: {}", v.join(", "));
+            text += &tr!("\nБерём жанры: {}", "\nGenres to take: {}", v.join(", "));
         }
         job.started = Instant::now();
         let (library, stop) = (job.library.clone(), job.stop.clone());
@@ -465,54 +484,55 @@ impl SortTab {
         let pick = |a: &'static str, b: &'static str| if dry { a } else { b };
         self.fraction = Some(stats.total as f32 / job.total.max(1) as f32);
         self.report = report;
-        let copied = pick("Было бы скопировано", "Скопировано");
-        let word = if stats.stopped { "Остановлено" } else { "Готово" };
+        let copied = pick(t("Было бы скопировано", "Would be copied"), t("Скопировано", "Copied"));
+        let word = if stats.stopped { t("Остановлено", "Stopped") } else { t("Готово", "Done") };
         let sec = job.started.elapsed().as_secs_f64();
-        let spent = if sec >= 60.0 { format!("{:.0} мин", sec / 60.0) } else { format!("{sec:.0} с") };
-        self.status = format!("{word}. {copied} книг: {} из {} просмотренных, заняло {spent}.", stats.copied, stats.total);
+        let spent = if sec >= 60.0 { tr!("{:.0} мин", "{:.0} min", sec / 60.0) } else { tr!("{sec:.0} с", "{sec:.0} s") };
+        self.status = tr!("{word}. {copied} книг: {} из {} просмотренных, заняло {spent}.", "{word}. {copied}: {} of {} books checked, took {spent}.", stats.copied, stats.total);
 
         let mut summary = stats.to_string();
         if dry {
-            summary = summary.replacen("скопировано:", "было бы скопировано:", 1);
-            summary = summary.replacen("заменено лучшим", "было бы заменено лучшим", 1);
+            summary = summary.replacen(t("скопировано:", "copied:"), t("было бы скопировано:", "would be copied:"), 1);
+            summary = summary.replacen(t("заменено лучшим", "replaced with"), t("было бы заменено лучшим", "would be replaced with"), 1);
         }
-        let mut log = format!(
+        let mut log = tr!(
             "{word}. {summary}\n{}{} (обработано {}, из них мусор и короткие: {})\n",
-            pick("Займёт в библиотеке: ", "Фактический размер в библиотеке: "),
+            "{word}. {summary}\n{}{} (processed {}, of which junk and short: {})\n",
+            pick(t("Займёт в библиотеке: ", "Will take up in the library: "), t("Фактический размер в библиотеке: ", "Actual size in the library: ")),
             gb(stats.bytes_copied), gb(stats.bytes_total as i64), gb(stats.bytes_skipped as i64)
         );
         if let Some(r) = &self.report {
-            log += &format!("Отчёт: {}\n", settings::plain(r));
+            log += &tr!("Отчёт: {}\n", "Report: {}\n", settings::plain(r));
         }
         if !stats.swaps.is_empty() {
-            log += &format!("{} лучшим вариантом:\n{}\n", pick("Были бы заменены", "Заменены"), first(&stats.swaps));
+            log += &tr!("{} лучшим вариантом:\n{}\n", "{} with a better version:\n{}\n", pick(t("Были бы заменены", "Would be replaced"), t("Заменены", "Replaced")), first(&stats.swaps));
         }
         if !stats.error_list.is_empty() {
-            log += &format!("Не удалось обработать:\n{}\n", first(&stats.error_list));
+            log += &tr!("Не удалось обработать:\n{}\n", "Could not process:\n{}\n", first(&stats.error_list));
         }
         self.write(&log);
 
         let title = match (dry, stats.stopped) {
-            (true, true) => "Пробный прогон остановлен",
-            (true, false) => "Пробный прогон завершён",
-            (false, true) => "Сортировка остановлена",
-            (false, false) => "Сортировка завершена",
+            (true, true) => t("Пробный прогон остановлен", "Dry run stopped"),
+            (true, false) => t("Пробный прогон завершён", "Dry run finished"),
+            (false, true) => t("Сортировка остановлена", "Sorting stopped"),
+            (false, false) => t("Сортировка завершена", "Sorting finished"),
         };
-        let mut text = format!("Просмотрено книг: {}\n{copied}: {}", stats.total, stats.copied);
+        let mut text = tr!("Просмотрено книг: {}\n{copied}: {}", "Books checked: {}\n{copied}: {}", stats.total, stats.copied);
         if !stats.swaps.is_empty() {
-            text += &format!("\n{} лучшим вариантом: {}", pick("Было бы заменено", "Заменено"), stats.swaps.len());
+            text += &tr!("\n{} лучшим вариантом: {}", "\n{} with a better version: {}", pick(t("Было бы заменено", "Would be replaced"), t("Заменено", "Replaced")), stats.swaps.len());
         }
         if stats.same_edition > 0 {
-            text += &format!("\nТакое издание уже есть: {}", stats.same_edition);
+            text += &tr!("\nТакое издание уже есть: {}", "\nSame edition already present: {}", stats.same_edition);
         }
         if stats.stopped {
-            text += &format!("\nУже было в библиотеке: {}\nПропущено (мусор и короткие): {}", stats.already, stats.junk);
+            text += &tr!("\nУже было в библиотеке: {}\nПропущено (мусор и короткие): {}", "\nAlready in the library: {}\nSkipped (junk and short): {}", stats.already, stats.junk);
             if !dry {
-                text += "\n\nУже разложенные книги остаются на месте. При следующем запуске они будут пропущены.";
+                text += t("\n\nУже разложенные книги остаются на месте. При следующем запуске они будут пропущены.", "\n\nBooks already placed stay where they are. They will be skipped next time.");
             }
         }
         if stats.errors > 0 {
-            text += &format!("\n\nОшибок: {}, список в журнале.", stats.errors);
+            text += &tr!("\n\nОшибок: {}, список в журнале.", "\n\nErrors: {}, see the log.", stats.errors);
         }
         self.info(title, text);
         Some(job.library)
@@ -547,21 +567,21 @@ fn dialog_at(path: &str) -> rfd::FileDialog {
 
 /// Первые 50 строк списка.
 fn first(lines: &[String]) -> String {
-    let more = if lines.len() > 50 { format!("\n…и ещё {}", lines.len() - 50) } else { String::new() };
+    let more = if lines.len() > 50 { tr!("\n…и ещё {}", "\n…and {} more", lines.len() - 50) } else { String::new() };
     lines[..lines.len().min(50)].join("\n") + &more
 }
 
 /// « · осталось примерно N мин» по объёму уже обработанного.
 fn eta(spent: f64, done: u64, need: u64) -> String {
     if spent < 10.0 || done == 0 {
-        return " · считаю, сколько осталось…".into();
+        return t(" · считаю, сколько осталось…", " · estimating the time left…").into();
     }
     let left = need.saturating_sub(done) as f64 * spent / done as f64;
     let m = (left / 60.0).round() as u64;
     match m {
-        _ if left < 60.0 => " · осталось меньше минуты".into(),
-        0..=59 => format!(" · осталось примерно {m} мин"),
-        _ => format!(" · осталось примерно {} ч {} мин", m / 60, m % 60),
+        _ if left < 60.0 => t(" · осталось меньше минуты", " · less than a minute left").into(),
+        0..=59 => tr!(" · осталось примерно {m} мин", " · about {m} min left"),
+        _ => tr!(" · осталось примерно {} ч {} мин", " · about {} h {} min left", m / 60, m % 60),
     }
 }
 
@@ -608,20 +628,24 @@ fn sections_dialog(ctx: &egui::Context, look: Look, chosen: &mut HashSet<String>
     let mut answer = None;
     let shown = egui::Modal::new(egui::Id::unique("sections")).show(ctx, |ui| {
         ui.set_width(700.0);
-        ui.heading("Какие жанры брать");
-        ui.add(Label::new("В библиотеку попадут только книги отмеченных разделов.").wrap());
+        ui.heading(t("Какие жанры брать", "Genres to take"));
+        ui.add(Label::new(t("В библиотеку попадут только книги отмеченных разделов.", "Only books from the ticked sections go into the library.")).wrap());
         ui.add_space(8.0);
-        let all = names::all_sections();
+        let mut all = names::all_sections();
+        if english() {
+            let genres = genres::all().len(); // особые разделы остаются в конце
+            all[..genres].sort_by_key(|s| shown(s));
+        }
         let half = all.len().div_ceil(2);
         ScrollArea::vertical().max_height(ctx.content_rect().height() - 220.0).show(ui, |ui| {
             egui::Grid::new("sections").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
                 for i in 0..half {
                     for name in [all.get(i), all.get(i + half)].into_iter().flatten() {
                         let label = match *name {
-                            names::NO_DESCRIPTION => "Без описания (битые файлы)",
-                            names::CHECK => "Проверить (странный автор)",
-                            names::FOREIGN => "Иностранные (не на русском)",
-                            n => n,
+                            names::NO_DESCRIPTION => t("Без описания (битые файлы)", "No description (damaged files)"),
+                            names::CHECK => t("Проверить (странный автор)", "To check (odd author)"),
+                            names::FOREIGN => t("Иностранные (не на русском)", "Foreign (not in Russian)"),
+                            n => shown(n),
                         };
                         let mut on = chosen.contains(*name);
                         if ui.checkbox(&mut on, label).changed() {
@@ -634,18 +658,18 @@ fn sections_dialog(ctx: &egui::Context, look: Look, chosen: &mut HashSet<String>
         });
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if ui.button("Все").clicked() {
+            if ui.button(t("Все", "All")).clicked() {
                 chosen.extend(all.iter().map(|s| s.to_string()));
             }
-            if ui.button("Ни одного").clicked() {
+            if ui.button(t("Ни одного", "None")).clicked() {
                 chosen.clear();
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Отмена").clicked() {
+                if ui.button(t("Отмена", "Cancel")).clicked() {
                     answer = Some(false);
                 }
-                let apply = ui.add_enabled(!chosen.is_empty(), look.main_button("Применить"));
-                if apply.on_disabled_hover_text("Отметьте хотя бы один раздел").clicked() {
+                let apply = ui.add_enabled(!chosen.is_empty(), look.main_button(t("Применить", "Apply")));
+                if apply.on_disabled_hover_text(t("Отметьте хотя бы один раздел", "Tick at least one section")).clicked() {
                     answer = Some(true);
                 }
             });

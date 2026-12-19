@@ -1,10 +1,12 @@
 //! Справка: отдельное окно, которое можно держать открытым рядом с программой.
-//! Текст лежит в help.txt: «=== » — раздел, «# » — подзаголовок, «- » — пункт, остальное — абзац.
+//! Текст лежит в help.txt и help_en.txt, разделы в них идут в одном порядке: «=== » — раздел, «# » — подзаголовок, «- » — пункт, остальное — абзац.
 
+use fb2sorter::lang::t;
 use crate::look::Look;
 use eframe::egui::{self, FontFamily, Label, Panel, RichText, ScrollArea};
 
-const TEXT: &str = include_str!("help.txt");
+const RUSSIAN: &str = include_str!("help.txt");
+const ENGLISH: &str = include_str!("help_en.txt");
 
 #[derive(Default)]
 pub struct Help {
@@ -13,7 +15,11 @@ pub struct Help {
 }
 
 fn topics() -> impl Iterator<Item = (&'static str, &'static str)> {
-    TEXT.split("=== ").skip(1).map(|t| t.split_once('\n').unwrap_or((t, ""))).map(|(name, body)| (name.trim(), body))
+    split(t(RUSSIAN, ENGLISH))
+}
+
+fn split(text: &'static str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    text.split("=== ").skip(1).map(|t| t.split_once('\n').unwrap_or((t, ""))).map(|(name, body)| (name.trim(), body))
 }
 
 impl Help {
@@ -35,7 +41,7 @@ impl Help {
         if !self.open {
             return;
         }
-        let window = egui::ViewportBuilder::default().with_title("Справка — Сортировщик fb2").with_inner_size([940.0, 680.0]);
+        let window = egui::ViewportBuilder::default().with_title(t("Справка — Сортировщик fb2", "Help — fb2 Sorter")).with_inner_size([940.0, 680.0]);
         ctx.show_viewport_immediate(Self::id(), window, |ui, _| {
             if ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
                 self.open = false;
@@ -81,10 +87,15 @@ impl Help {
 mod tests {
     #[test]
     fn every_tab_has_a_topic() {
-        let names: Vec<_> = super::topics().map(|t| t.0).collect();
-        for n in ["Сортировка", "Поиск", "Избранное", "Вид"] {
-            assert!(names.contains(&n), "{n}");
+        let names = |text| super::split(text).map(|t| t.0).collect::<Vec<_>>();
+        let (ru, en) = (names(super::RUSSIAN), names(super::ENGLISH));
+        for n in [("Сортировка", "Sorting"), ("Поиск", "Search"), ("Избранное", "Favorites"), ("Вид", "View")] {
+            let at = ru.iter().position(|x| *x == n.0).expect(n.0);
+            assert_eq!(en[at], n.1);
         }
-        assert!(super::topics().all(|(_, body)| body.len() > 100));
+        assert_eq!(ru.len(), en.len());
+        for text in [super::RUSSIAN, super::ENGLISH] {
+            assert!(super::split(text).all(|(_, body)| body.len() > 100));
+        }
     }
 }

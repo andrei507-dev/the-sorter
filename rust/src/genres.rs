@@ -106,3 +106,48 @@ pub fn all() -> Vec<&'static str> {
     v.dedup();
     v
 }
+
+/// Названия разделов на английском. Папки в библиотеке всегда называются по-русски.
+const ENGLISH: &[(&str, &str)] = &[
+    ("Бизнес и экономика", "Business and economics"),
+    ("Военное дело", "Military"),
+    ("Детективы и триллеры", "Crime and thrillers"),
+    ("Детская литература", "Children's books"),
+    ("Документальная литература", "Nonfiction"),
+    ("Дом и семья", "Home and family"),
+    ("Искусство", "Art"),
+    ("Компьютеры и интернет", "Computers and internet"),
+    ("Любовные романы", "Romance"),
+    ("Наука и образование", "Science and education"),
+    ("Поэзия и драматургия", "Poetry and drama"),
+    ("Приключения", "Adventure"),
+    ("Проза", "General fiction"),
+    ("Религия и эзотерика", "Religion and esoterica"),
+    ("Справочная литература", "Reference"),
+    ("Старинная литература", "Old literature"),
+    ("Ужасы и мистика", "Horror and supernatural"),
+    ("Фантастика", "Science fiction and fantasy"),
+    ("Фанфики", "Fan fiction"),
+    ("Юмор", "Humor"),
+    ("Без жанра", "No genre"),
+    ("Прочее", "Other"),
+    ("Иностранные", "Foreign"),
+    ("Проверить", "To check"),
+    ("_Без описания", "No description"),
+];
+
+/// Название раздела для показа на выбранном языке.
+pub fn shown(section: &str) -> &str {
+    let found = ENGLISH.iter().find(|(ru, _)| *ru == section && crate::lang::english());
+    found.map_or(section, |(_, en)| en)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_section_has_english_name() {
+        for s in crate::names::all_sections() {
+            assert!(super::ENGLISH.iter().any(|(ru, _)| *ru == s), "{s}");
+        }
+    }
+}

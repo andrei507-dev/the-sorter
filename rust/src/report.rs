@@ -1,14 +1,19 @@
 //! Отчёт Excel (.xlsx). Такой файл — это архив zip с несколькими файлами xml внутри.
 
+use crate::lang::{english, t};
 use crate::report_parts::PARTS;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use zip::{write::SimpleFileOptions, ZipWriter};
 
-const HEADERS: &[&str] = &[
+const HEADERS: &[&str; 11] = &[
     "Источник", "Статус", "Раздел", "Автор", "Серия", "№ в серии", "Название", "Год", "Язык", "Коды жанров",
     "Путь в библиотеке",
+];
+const ENGLISH_HEADERS: &[&str; 11] = &[
+    "Source", "Status", "Section", "Author", "Series", "No. in series", "Title", "Year", "Language", "Genre codes",
+    "Path in the library",
 ];
 const WIDTHS: &[u32] = &[28, 22, 22, 28, 26, 9, 40, 7, 6, 22, 70];
 const NUMERIC: &[usize] = &[5, 7]; // столбцы, которые пишутся числами
@@ -25,7 +30,7 @@ impl Report {
         let mut z = ZipWriter::new(BufWriter::new(File::create(path)?));
         for (name, text) in PARTS {
             z.start_file(*name, SimpleFileOptions::default())?;
-            z.write_all(text.as_bytes())?;
+            z.write_all(text.replace("Отчёт", t("Отчёт", "Report")).as_bytes())?;
         }
         z.start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default())?;
         z.write_all(SHEET_START.as_bytes())?;
@@ -34,7 +39,7 @@ impl Report {
         }
         z.write_all(b"</cols><sheetData>")?;
         let mut r = Report { z, rows: 0 };
-        r.write(HEADERS, r#" s="1""#)?;
+        r.write(if english() { ENGLISH_HEADERS } else { HEADERS }, r#" s="1""#)?;
         Ok(r)
     }
 

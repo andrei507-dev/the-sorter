@@ -1,5 +1,7 @@
 //! Текст книги: сколько в нём страниц, не мусор ли это, то же ли это издание.
 
+use crate::lang::t;
+use crate::tr;
 use crate::fb2::{self, Book};
 use crate::{genres, names};
 use regex::Regex;
@@ -78,30 +80,30 @@ pub fn skip_reason(raw: &[u8], book: Option<&Book>, src_name: &str, min_pages: u
     let mut sig = Vec::new();
     let short = chars < min_pages * PAGE_CHARS;
     if short {
-        sig.push(format!("мало текста (~{} стр.)", chars / PAGE_CHARS));
+        sig.push(tr!("мало текста (~{} стр.)", "too little text (~{} pages)", chars / PAGE_CHARS));
     }
     let mut add = |yes: bool, what: &str| {
         if yes {
             sig.push(what.to_string())
         }
     };
-    add(chars < PAGE_CHARS, "почти нет текста");
+    add(chars < PAGE_CHARS, t("почти нет текста", "almost no text"));
     let author = b.authors.first().map_or("", |a| a.as_str());
     let low = author.trim().to_lowercase();
     let no_author = author.is_empty()
         || names::UNKNOWN_AUTHORS.contains(&low.as_str())
         || names::JUNK_AUTHORS.contains(&low.as_str())
         || (names::is_russian(b) && !author.starts_with(names::is_cyrillic));
-    add(no_author, "нет автора или он служебный");
+    add(no_author, t("нет автора или он служебный", "no author or a placeholder"));
     let genre = genres::group(&b.genres);
-    add(genre == genres::NO_GENRE || genre == genres::OTHER_GENRE, "нет жанра или «other»");
-    add(b.annotation.is_empty() && !b.has_cover, "нет аннотации и обложки");
+    add(genre == genres::NO_GENRE || genre == genres::OTHER_GENRE, t("нет жанра или «other»", "no genre or “other”"));
+    add(b.annotation.is_empty() && !b.has_cover, t("нет аннотации и обложки", "no annotation and no cover"));
     let title = b.title.trim().to_lowercase();
     let junk_title = title.is_empty()
         || JUNK_TITLES.contains(&title.as_str())
         || title == names::stem(src_name).to_lowercase();
-    add(junk_title, "пустое или мусорное название");
-    add(paragraphs < 5 || (links > 0 && chars < 300 * links), "текст без абзацев или из ссылок");
+    add(junk_title, t("пустое или мусорное название", "empty or junk title"));
+    add(paragraphs < 5 || (links > 0 && chars < 300 * links), t("текст без абзацев или из ссылок", "text without paragraphs or made of links"));
     (short || sig.len() >= JUNK_SIGNALS).then(|| sig.join("; "))
 }
 

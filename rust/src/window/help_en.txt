@@ -1,0 +1,226 @@
+=== Getting started
+The Sorter gathers fb2 books into one library: it files them by genre and author, gives them clear names, avoids duplicates and then helps you find what you need.
+
+It was made for books in Russian, so the folders in the library have Russian names. In the program itself the sections are shown in English.
+
+# First steps
+- On the Sorting tab, set where to take books from: “File…” for a single archive or book, “Folder…” for a whole folder.
+- Below, set the library folder. You can choose an empty folder, and the library will be created there.
+- Tick “Dry run” and press “Sort”. The program will show what it is going to do but will not touch any books.
+- If everything looks right, untick it and press “Sort” again.
+- Look for your books on the Search tab.
+
+# The main rule
+The program only reads the source archives and folders. It never changes or deletes anything in them, and the library gets copies.
+
+You can keep this help open next to the program. Open it with the “Help” button or the F1 key.
+
+=== Sorting
+# Where to take books from
+- One file: a zip archive or an fb2 book.
+- A folder: the program scans it with all its subfolders. It takes fb2 books and fb2 files from any zip archives, both small “book.fb2.zip” files and large ones with thousands of books.
+- Other formats (epub, pdf, mobi and so on) are skipped.
+- The program does not open rar and 7z archives or an archive inside another archive. Unpack those yourself first.
+- The file name does not matter: the author and title are taken from the book itself.
+
+# Library folder
+The folder where the books are placed. It cannot be inside the source folder.
+
+# Skip books shorter than … pages
+Very short files do not go into the library. The usual limit is 8 pages, and 0 turns the length check off. See “What is skipped” for details.
+
+# Genres to take
+The “Choose…” button opens a list of sections with checkboxes. Only the ticked ones go into the library. The choice is remembered, so before sorting again check what it says there: “all” or particular genres.
+
+# Buttons
+- “Sort”: start working.
+- “Stop”: finish after the current book. Books already placed stay there, and next time the program will recognise and skip them.
+- “Open library”: show the library folder in Explorer.
+- “Open report”: available after a dry run.
+
+# What you see while it works
+First the program scans the source and counts the books. A large folder on another computer may take several minutes, and the counter below keeps growing. Then it checks which books are already in the library. During both steps a small circle spins next to the text. After that you see a bar with the number of books and the approximate time left. When all the books are in place, the same bar fills once more: the program is updating the series lists in the authors' folders. Below is the log: totals, replacements and books that could not be read. You can copy text from the log: select it and press Ctrl+C. To copy all of it, right-click and choose “Copy the whole log”.
+
+The bottom line of the window always shows the free space on the library drive. If there may not be enough, the program warns you before it starts.
+
+=== Dry run
+With “Dry run” ticked, the program goes through all the books but does not copy or replace anything.
+
+# What you get
+- Totals: how many books would be copied, how many are already there, how many are skipped.
+- Books that would be replaced with a better version: the first 50 in the log, all of them in the report.
+- An Excel report that says what will happen to each book and where it will go. Open it with the “Open report” button.
+
+The report is created only by a dry run. It is saved in the library folder as “_report date time.xlsx”. The program does not read the reports, so you can delete them.
+
+A dry run is useful before a large new archive or an unfamiliar folder. It can take almost as long as real sorting, because all the books still have to be read.
+
+=== How books are filed
+# Books in Russian
+Genre \ First letter of the surname \ Surname Name \ Title Year.fb2
+
+For example: Фантастика \ А \ Азимов Айзек \ Основание 1951.fb2
+
+- The year is the one when the book was written. If it is not given, the year of publication is used. If that is missing too, the name has no year.
+- A book with several authors goes into the folder of the first one.
+- A very long title is shortened to about 100 characters in the file name, and the year at the end stays. The book itself and the search keep the full title.
+- The letter Ё counts as Е. Books without an author are in “#”.
+
+# Special sections
+- Foreign, the folder “Иностранные”: all books not in Russian, filed directly by author.
+- To check, the folder “Проверить”: Russian books with an odd author, for example written in Latin letters. They are worth a look.
+- No genre, the folder “Без жанра”: the book does not name a genre.
+- Other, the folder “Прочее”: the genre is given, but the program does not know it.
+- No description, the folder “_Без описания”: the file has no information about the book, so its file name is kept.
+
+# Series
+If an author's folder has two or more books of one series, a file called “Серия name.txt” appears there: the books in order, with years and short annotations. It is updated when you add new books of that series.
+
+=== Duplicates and replacements
+Before placing a book, the program looks in the library for books with the same author and title.
+
+# Exactly the same file
+It is skipped. So you can safely run the same archive again.
+
+# The same edition, but a different file
+The better version stays:
+- the one with more pictures;
+- if the pictures are equal, the one with more text.
+
+If the new book is better, it takes the place of the old one under the same name. The Favorites mark is kept. The old file is not kept. The number of replacements and the first 50 of them are in the log, and a dry run report shows the full list in advance.
+
+A noticeably shorter text, such as a free sample, never replaces a full book, even if it has more pictures.
+
+# Another edition or translation
+Both books stay. To tell them apart, the year of publication is added to the name: “Title 2015”. If that is the same too, the publisher or translator is added, and if nothing differs, a number: “Title 2”.
+
+# How the program knows it is the same edition
+It compares the year of publication, the publisher and the translator, and then the text itself. If the details or the text differ, the books are treated as different and both stay.
+
+Duplicates that were in the library before are not removed by sorting.
+
+=== What is skipped
+Some files in large archives are not really books: stubs, fragments, lists of links. The program does not copy them.
+
+# Short ones
+Books shorter than the limit on the Sorting tab, usually 8 pages. A page here is a nominal 1800 characters. Separate short stories are skipped too, as most of them can be found in collections.
+
+# Junk
+The program looks for these signs:
+- almost no text, less than one page;
+- no author, or a placeholder instead of one;
+- no genre, or an unknown one;
+- no annotation and no cover;
+- an empty title or one like “Untitled”;
+- text without paragraphs or made of links.
+
+If three or more signs match, the book is skipped. One or two signs do no harm.
+
+The totals show how many books were skipped. A dry run report shows which ones and why.
+
+=== Search
+Start typing an author, title or series, and the list appears by itself. You can type several words, and just their beginnings: “азим осн” finds “Основание” by Азимов. Capital and small letters, and Е and Ё, are treated as the same.
+
+To paste text, press Ctrl+V or right-click the field and choose “Paste”. “Copy all” and “Clear” are there too.
+
+Up to 20,000 books are shown at a time. If more are found, make the query more precise. When you open a library, the line below the list shows how many books it has and how much space they take.
+
+# Genres and series
+There is a panel beside the list. At its top choose what to show: “Genres” or “Series”.
+- Click a genre or a series, and only its books stay in the list. The search field now searches within your choice.
+- For a genre, letters appear above the books. A letter keeps the authors whose surname starts with it, and “All” brings back the whole genre.
+- Books of a series are ordered by number, and those without a number are at the end.
+- A series is easy to find: start typing its name in “Find a series…”.
+- The cross next to the name, or a second click, clears the choice.
+- The “Panel” button hides the panel and brings it back.
+
+# Working with the list
+The lists on the Search and Favorites tabs work the same way.
+- Click a book to see its annotation and file location below. You can select and copy this text.
+- A double click, Enter or the “Open book” button opens it in your fb2 reader.
+- “Show in folder” opens Explorer at this file.
+- Click a column header to sort the list, and click again to reverse the order.
+- The right mouse button opens a menu with the same actions.
+- The up and down arrows, PageUp and PageDown move through the list.
+
+The number of pages is approximate, so it is marked with ~.
+
+# Index
+To search quickly, the program keeps the list of books in a separate file, the index. It is updated automatically: right after sorting, and when the program opens the library. The progress is shown at the bottom right on any tab, and you can use the program meanwhile. Use the “Update index” button at the bottom right if you added or removed files in the library folder yourself while the program was open.
+
+=== Favorites
+Your marked books are gathered here, the latest ones on top.
+
+# How to mark a book
+Select it on the Search tab and do one of these:
+- press the “☆ Add to favorites” button;
+- right-click it and choose “☆ Add to favorites”;
+- press the Insert key.
+
+Marked books have a star ★ in the first column. You can remove the mark in the same way.
+
+# Important
+The mark is tied to the place of the book in the library. If you rename or move the file by hand, the book disappears from Favorites.
+
+=== View
+The “View” button is on the right, in the row with the tabs.
+
+# Window styles
+- “Claude, dark” and “Claude, light”: colors similar to the Claude app, with the genre panel on the left.
+- “Classic”: ordinary colors that you can change, with the panel on the right.
+- “Custom colors…”: the list background, the text color and the selected row color for the classic style. There are ready presets: Light, Paper, Green, Dark.
+
+# Language
+At the bottom of the same menu you choose the language: Русский or English. It changes at once, together with this help. The names of folders and files in the library stay Russian, and book titles stay in the language of the books.
+
+# Font size
+In the Claude styles the font comes from Windows. If you increase the text size in Windows settings (Accessibility, “Text size”), the program picks it up at the next start. “Larger font”, “Smaller font” and “Default size” change the size in this program only.
+
+# Keyboard shortcuts
+- Ctrl and plus, Ctrl and minus: larger and smaller.
+- Ctrl and the mouse wheel: the same.
+- Ctrl and 0: default size.
+- F1: help, Esc closes it.
+- Enter in a book list: open the book.
+- Insert in a book list: add to favorites or remove.
+
+The program remembers the style, the language, the font size, the window size and position, the open tab, the paths, the page limit and the chosen genres.
+
+=== What you can delete
+# You can delete
+- The source archives and folders, once the books are in the library. The program itself does not touch them, so it is up to you. Remember that short books, junk and genres you did not choose are not in the library.
+- The reports “_report … .xlsx” and “_отчёт … .xlsx” in the library folder.
+- Books you do not need, right in the library folder. They disappear from the search after the index is updated. If you later run an archive with such a book again, it comes back.
+- The files “Серия … .txt”. When books of that series are added, the file appears again.
+
+# Do not delete
+- The file “_индекс.sqlite” in the library folder and the files next to it that begin with the same name. Your favorites are stored there.
+- Files in the folder of the program itself. “window.txt” holds your settings: without it the program starts, but with the default settings.
+
+# Backup
+To keep your favorites safe, close the program and copy “_индекс.sqlite” somewhere else. To keep everything, copy the whole library folder.
+
+=== If something is wrong
+# A book did not get into the library
+Do a dry run with the same source and open the report: the “Status” column gives the reason. Most often the book is too short, its genre is not chosen, or the same edition is already there.
+
+# A book is in the wrong genre
+The genre comes from the book itself, where it is sometimes inaccurate. It is easier to find the book with Search, which looks through all sections at once.
+
+# It is not clear whether the program is working
+Watch the line under the bar: while the numbers in it change, work is going on. Books from a network folder are read more slowly than from your own drive.
+
+# The books are on another computer
+Choose the network folder with the “Folder…” button. If the connection drops for a moment, the program tries to read again. If the other computer goes offline completely, the program stops, and you can start sorting again later.
+
+# The log says “Could not process”
+The file or archive is damaged or protected with a password. The other books are processed as usual.
+
+# A book does not open
+Windows needs a program that reads fb2. If you have none, the “Show in folder” button shows where the file is.
+
+# New books are missing from the search
+Open the Search tab and wait until “Index is ready” appears at the bottom right (it is shown for 10 seconds), or press “Update index”.
+
+# “Checking the library…” is shown for a long time
+The program compares the list of books with the files in the folder, which takes time in a large library. Then “Updating the search index” appears: the program is reading the new books. You can already search at this point. Only the very first index has to be waited for.

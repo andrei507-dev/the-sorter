@@ -2305,7 +2305,7 @@ dependencies = [
 
 [[package]]
 name = "sorter"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "eframe",

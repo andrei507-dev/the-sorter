@@ -1,8 +1,11 @@
 //! Список книг с аннотацией и кнопками, общий для «Поиска» и «Избранного».
 
+use fb2sorter::lang::t;
+use fb2sorter::tr;
 use crate::look::Look;
 use eframe::egui::{self, Align, FontFamily, Key, Label, Panel, RichText, ScrollArea, TextStyle};
 use egui_extras::{Column, TableBuilder};
+use fb2sorter::genres::shown;
 use fb2sorter::index::Entry;
 use std::collections::HashSet;
 
@@ -14,14 +17,14 @@ pub enum Action {
     ToggleFav,
 }
 
-const COLUMNS: [(&str, f32); 7] = [
-    ("★", 28.0),
-    ("Автор", 200.0),
-    ("Название", 280.0),
-    ("Год", 60.0),
-    ("Стр.", 70.0),
-    ("Серия", 170.0),
-    ("Раздел", 160.0),
+const COLUMNS: [(&str, &str, f32); 7] = [
+    ("★", "★", 28.0),
+    ("Автор", "Author", 200.0),
+    ("Название", "Title", 280.0),
+    ("Год", "Year", 60.0),
+    ("Стр.", "Pages", 70.0),
+    ("Серия", "Series", 170.0),
+    ("Раздел", "Section", 160.0),
 ];
 
 pub struct BookList {
@@ -64,7 +67,7 @@ impl BookList {
             3 => self.books.sort_by_key(|b| number(&b.year)),
             4 => self.books.sort_by_key(|b| b.pages),
             5 => self.books.sort_by_cached_key(|b| (b.series.to_lowercase(), number(&b.num))),
-            _ => self.books.sort_by_cached_key(|b| b.section.to_lowercase()),
+            _ => self.books.sort_by_cached_key(|b| shown(&b.section).to_lowercase()),
         }
         if back {
             self.books.reverse();
@@ -82,14 +85,14 @@ impl BookList {
                 ui.label(&self.status);
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let book = self.current();
-                    if ui.add_enabled(book.is_some(), egui::Button::new("Показать в папке")).clicked() {
+                    if ui.add_enabled(book.is_some(), egui::Button::new(t("Показать в папке", "Show in folder"))).clicked() {
                         action = Some(Action::ShowInFolder);
                     }
                     let name = fav_name(book.is_some_and(|b| favs.contains(&b.path)));
                     if ui.add_enabled(book.is_some(), egui::Button::new(name)).clicked() {
                         action = Some(Action::ToggleFav);
                     }
-                    if ui.add_enabled(book.is_some(), look.main_button("Открыть книгу")).clicked() {
+                    if ui.add_enabled(book.is_some(), look.main_button(t("Открыть книгу", "Open book"))).clicked() {
                         action = Some(Action::Open);
                     }
                 });
@@ -107,14 +110,14 @@ impl BookList {
                 ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| {
                     let Some(b) = self.current() else { return };
                     let year = if b.year.is_empty() { String::new() } else { format!(" ({})", b.year) };
-                    let text = if b.annotation.is_empty() { "Аннотации нет." } else { &b.annotation };
+                    let text = if b.annotation.is_empty() { t("Аннотации нет.", "No annotation.") } else { &b.annotation };
                     let mut title = RichText::new(format!("{} — {}{year}", b.author, b.title)).strong();
                     if look.is_claude() {
                         title = title.family(FontFamily::Name("title".into())).heading();
                     }
                     ui.add(Label::new(title).selectable(true).wrap());
                     ui.add(Label::new(text).selectable(true).wrap());
-                    ui.add(Label::new(RichText::new(format!("Файл: {}", b.path)).weak()).selectable(true).wrap());
+                    ui.add(Label::new(RichText::new(tr!("Файл: {}", "File: {}", b.path)).weak()).selectable(true).wrap());
                 });
             });
         });
@@ -139,7 +142,7 @@ impl BookList {
         // ширина столбцов вначале подстраивается под окно, дальше её меняют мышкой
         let fit = (ui.available_width() / 1080.0).clamp(0.65, 1.8);
         let mut table = TableBuilder::new(ui).striped(false).resizable(true).sense(egui::Sense::click()).auto_shrink(false);
-        for (i, (_, width)) in COLUMNS.iter().enumerate() {
+        for (i, (_, _, width)) in COLUMNS.iter().enumerate() {
             let last = i + 1 == COLUMNS.len();
             let column = if last { Column::remainder().at_least(80.0) } else { Column::initial(if (1..=2).contains(&i) || i == 5 { width * fit } else { *width }).at_least(width.min(40.0)) };
             table = table.column(column.clip(true));
@@ -150,7 +153,8 @@ impl BookList {
         let (mut sort, mut action, mut pick) = (None, None, None);
         table
             .header(height + 2.0, |mut header| {
-                for (i, (name, _)) in COLUMNS.iter().enumerate() {
+                for (i, (ru, en, _)) in COLUMNS.iter().enumerate() {
+                    let name = t(ru, en);
                     let mark = match self.sorted {
                         Some((c, back)) if c == i => if back { " ▼" } else { " ▲" },
                         _ => "",
@@ -172,7 +176,7 @@ impl BookList {
                     let star = if fav { "★" } else { "" };
                     let pages = b.pages.map_or(String::new(), |p| format!("~{p}"));
                     let series = format!("{} {}", b.series, if b.series.is_empty() { "" } else { &b.num });
-                    for text in [star, &b.author, &b.title, &b.year, &pages, series.trim_end(), &b.section] as [&str; 7] {
+                    for text in [star, &b.author, &b.title, &b.year, &pages, series.trim_end(), shown(&b.section)] as [&str; 7] {
                         row.col(|ui| {
                             ui.add(Label::new(text).truncate());
                         });
@@ -191,8 +195,8 @@ impl BookList {
                                 ui.close();
                             }
                         };
-                        item(ui, "Открыть книгу", Action::Open);
-                        item(ui, "Показать в папке", Action::ShowInFolder);
+                        item(ui, t("Открыть книгу", "Open book"), Action::Open);
+                        item(ui, t("Показать в папке", "Show in folder"), Action::ShowInFolder);
                         ui.separator();
                         item(ui, fav_name(fav), Action::ToggleFav);
                     });
@@ -229,5 +233,5 @@ impl BookList {
 }
 
 fn fav_name(fav: bool) -> &'static str {
-    if fav { "★ Убрать из избранного" } else { "☆ В избранное" }
+    if fav { t("★ Убрать из избранного", "★ Remove from favorites") } else { t("☆ В избранное", "☆ Add to favorites") }
 }

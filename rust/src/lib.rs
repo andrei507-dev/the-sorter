@@ -4,6 +4,7 @@ pub mod entities;
 pub mod fb2;
 pub mod genres;
 pub mod index;
+pub mod lang;
 pub mod names;
 pub mod report;
 pub mod report_parts;

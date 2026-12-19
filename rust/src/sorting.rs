@@ -1,10 +1,12 @@
 //! Сама сортировка: берёт книги из источника и раскладывает копии по библиотеке.
 
+use crate::lang::t;
+use crate::tr;
 use crate::fb2::{self, Book};
 use crate::index::{self, Index};
 use crate::report::Report;
 use crate::source::{Item, Source};
-use crate::{names, text};
+use crate::{genres, names, text};
 use rayon::prelude::*;
 use sha1::{Digest, Sha1};
 use std::collections::{HashMap, HashSet};
@@ -42,20 +44,20 @@ pub struct Stats {
 impl std::fmt::Display for Stats {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let mut rows = vec![
-            ("всего", self.total),
-            ("скопировано", self.copied),
-            ("пропущено (жанр не выбран)", self.not_chosen),
-            ("пропущено (мусор и короткие)", self.junk),
-            ("уже в библиотеке", self.already),
-            ("заменено лучшим вариантом", self.replaced),
-            ("такое издание уже есть", self.same_edition),
-            ("дубликатов", self.duplicates),
-            ("без описания", self.no_description),
-            ("ошибок", self.errors),
-            ("файлов серий", self.series_files),
+            (t("всего", "total"), self.total),
+            (t("скопировано", "copied"), self.copied),
+            (t("пропущено (жанр не выбран)", "skipped (genre not chosen)"), self.not_chosen),
+            (t("пропущено (мусор и короткие)", "skipped (junk and short)"), self.junk),
+            (t("уже в библиотеке", "already in the library"), self.already),
+            (t("заменено лучшим вариантом", "replaced with a better version"), self.replaced),
+            (t("такое издание уже есть", "same edition already present"), self.same_edition),
+            (t("дубликатов", "duplicates"), self.duplicates),
+            (t("без описания", "without description"), self.no_description),
+            (t("ошибок", "errors"), self.errors),
+            (t("файлов серий", "series files"), self.series_files),
         ];
         if self.stopped {
-            rows.push(("прервано", 1));
+            rows.push((t("прервано", "interrupted"), 1));
         }
         let text: Vec<_> = rows.iter().map(|(k, v)| format!("{k}: {v}")).collect();
         f.write_str(&text.join(", "))
@@ -191,7 +193,7 @@ impl Library<'_> {
     ) -> io::Result<(&'static str, PathBuf)> {
         if let Some(path) = self.seen.get(&digest) {
             self.stats.duplicates += 1;
-            return Ok(("дубликат", path.clone()));
+            return Ok((t("дубликат", "duplicate"), path.clone()));
         }
         let root = self.root;
         let read = |k: &Known| match &k.item {
@@ -209,7 +211,7 @@ impl Library<'_> {
             self.stats.already += 1;
             self.seen.insert(digest, path.clone());
             self.note_series(b, &path);
-            return Ok(("уже в библиотеке", path));
+            return Ok((t("уже в библиотеке", "already in the library"), path));
         }
 
         // 2. то же издание в другом варианте: остаётся лучший
@@ -231,7 +233,7 @@ impl Library<'_> {
                 if !new.better_than(&old) {
                     self.seen.insert(digest, path.clone());
                     self.stats.same_edition += 1;
-                    return Ok(("такое издание уже есть, вариант в библиотеке не хуже", path));
+                    return Ok((t("такое издание уже есть, вариант в библиотеке не хуже", "same edition already present, the library copy is no worse"), path));
                 }
                 // путь прежний: на нём держатся «Избранное» и место книги в библиотеке
                 if !self.dry_run {
@@ -240,8 +242,9 @@ impl Library<'_> {
                 self.seen.insert(digest, path.clone());
                 self.stats.replaced += 1;
                 self.stats.bytes_copied += data.len() as i64 - old_size as i64;
-                self.stats.swaps.push(format!(
+                self.stats.swaps.push(tr!(
                     "{} (картинок: было {}, стало {}; страниц: было {old_pages}, стало {})",
+                    "{} (pictures: {} before, {} now; pages: {old_pages} before, {} now)",
                     path.display(),
                     old.images,
                     new.images,
@@ -252,7 +255,7 @@ impl Library<'_> {
                     known.item = self.dry_run.then(|| item.clone());
                 }
                 self.note_series(b, &path);
-                return Ok(("заменяет вариант похуже", path));
+                return Ok((t("заменяет вариант похуже", "replaces a worse version"), path));
             }
         }
 
@@ -263,7 +266,7 @@ impl Library<'_> {
             if std::fs::read(root.join(&dest)).is_ok_and(|d| d == data) {
                 self.stats.already += 1;
                 self.seen.insert(digest, dest.clone());
-                return Ok(("уже в библиотеке", dest));
+                return Ok((t("уже в библиотеке", "already in the library"), dest));
             }
             if let Some(p) = names::edition_names(&dest, book).into_iter().find(|p| !self.taken(p)) {
                 dest = p;
@@ -292,7 +295,7 @@ impl Library<'_> {
         }
         self.stats.copied += 1;
         self.stats.bytes_copied += data.len() as i64;
-        Ok((if had_twins { "другое издание" } else { "ok" }, dest))
+        Ok((if had_twins { t("другое издание", "another edition") } else { "ok" }, dest))
     }
 
     /// Файлы «Серия ….txt»: список книг по порядку, годы и короткие аннотации.
@@ -446,7 +449,7 @@ pub fn run(
     };
     lib.load(indexing, stop).map_err(io::Error::other)?;
     let now = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
-    let report_path = opt.dry_run.then(|| root.join(format!("_отчёт {now}.xlsx")));
+    let report_path = opt.dry_run.then(|| root.join(tr!("_отчёт {now}.xlsx", "_report {now}.xlsx")));
     let mut report = report_path.as_deref().map(Report::create).transpose()?;
 
     // Раскладывает книги одно ядро, строго по порядку: от порядка зависит,
@@ -468,13 +471,13 @@ pub fn run(
                 lib.stats.errors += 1;
                 lib.stats.error_list.push(format!("{name}: {e}"));
                 if let Some(w) = &mut report {
-                    w.row(&[name, &format!("ошибка: {e}")])?;
+                    w.row(&[name, &tr!("ошибка: {e}", "error: {e}")])?;
                 }
             }
             if unread >= 10 {
                 if !source.alive() {
                     lib.stats.stopped = true;
-                    let text = "Источник перестал отвечать, работа остановлена. Проверьте подключение и запустите ещё раз.";
+                    let text = t("Источник перестал отвечать, работа остановлена. Проверьте подключение и запустите ещё раз.", "The source stopped responding, so the work was stopped. Check the connection and start again.");
                     lib.stats.error_list.push(text.into());
                     break;
                 }
@@ -499,17 +502,17 @@ fn handle(lib: &mut Library, report: &mut Option<Report>, item: &Item, r: Ready)
     let (status, section, dest) = match r.verdict {
         Verdict::NotChosen => {
             lib.stats.not_chosen += 1;
-            ("пропущено: жанр не выбран".to_string(), r.section.to_string(), String::new())
+            (t("пропущено: жанр не выбран", "skipped: genre not chosen").to_string(), genres::shown(r.section).to_string(), String::new())
         }
         Verdict::Junk(reason) => {
             lib.stats.junk += 1;
             lib.stats.bytes_skipped += size;
-            (format!("пропущено: {reason}"), String::new(), String::new())
+            (tr!("пропущено: {reason}", "skipped: {reason}"), String::new(), String::new())
         }
         Verdict::Take(digest) => {
             let (status, dest) = lib.place(item, &r.data, r.book.as_ref(), digest)?;
             let dest = dest.to_string_lossy().into_owned();
-            (status.to_string(), dest.split('\\').next().unwrap_or("").to_string(), dest)
+            (status.to_string(), genres::shown(dest.split('\\').next().unwrap_or("")).to_string(), dest)
         }
     };
     if let Some(w) = report {

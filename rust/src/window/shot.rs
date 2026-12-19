@@ -1,8 +1,9 @@
 //! Снимок окна для проверки без мышки:
 //! --shot файл.bmp [--tab sort|favorites] [--query слова] [--genre жанр] [--series серия] [--look claude]
 //! [--start] начать сортировку, [--dry] пробный прогон, [--stop-after секунд] остановить, [--wait секунд] ждать до снимка,
-//! [--help-page] открыть справку, [--colors] открыть выбор цветов.
+//! [--lang en] язык, [--help-page] открыть справку, [--colors] открыть выбор цветов.
 
+use fb2sorter::lang::t;
 use crate::colors::Colors;
 use crate::search::Side;
 use crate::worker::Ask;
@@ -40,9 +41,12 @@ impl Window {
             self.look = look;
             look.apply(ctx, &self.set);
         }
+        if let Some(l) = value("--lang") {
+            self.set_language(ctx, l == "en");
+        }
         if args.iter().any(|a| a == "--help-page") {
             ctx.set_embed_viewports(!args.iter().any(|a| a == "--apart")); // на снимок попадает только главное окно
-            self.help.show_topic(ctx, "Поиск");
+            self.help.show_topic(ctx, t("Поиск", "Search"));
         }
         if args.iter().any(|a| a == "--colors") {
             self.colors = Some(Colors::new(&self.set));

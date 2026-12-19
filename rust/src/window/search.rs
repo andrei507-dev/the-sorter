@@ -1,5 +1,8 @@
 //! Вкладка «Поиск»: строка запроса и панель «Жанры» или «Серии».
 
+use fb2sorter::genres::shown;
+use fb2sorter::lang::{english, t};
+use fb2sorter::tr;
 use crate::list::BookList;
 use crate::look::Look;
 use eframe::egui::{self, Align, Color32, ComboBox, Panel, RichText, ScrollArea, TextEdit, TextStyle};
@@ -46,14 +49,17 @@ impl Search {
 
     pub fn set_lists(&mut self, sections: Vec<(String, usize)>, series: Vec<(String, usize)>) {
         (self.sections, self.series) = (sections, series);
+        if english() {
+            self.sections.sort_by_key(|s| shown(&s.0).to_string());
+        }
         self.filter_series();
     }
 
     pub fn found(&mut self, filter: Filter, books: Vec<Entry>, total: usize, letters: Vec<(String, usize)>, ms: u128) {
-        let first = if total > books.len() { format!(", показаны первые {}", books.len()) } else { String::new() };
+        let first = if total > books.len() { tr!(", показаны первые {}", ", showing the first {}", books.len()) } else { String::new() };
         self.list.show(books);
         if filter != Filter::default() {
-            self.list.status = format!("Найдено: {total}{first} ({ms} мс)");
+            self.list.status = tr!("Найдено: {total}{first} ({ms} мс)", "Found: {total}{first} ({ms} ms)");
             self.answered = true;
         }
         (self.letters, self.shown) = (letters, filter);
@@ -74,10 +80,10 @@ impl Search {
     pub fn top(&mut self, ui: &mut egui::Ui, look: Look) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label("Автор, название или серия:");
+            ui.label(t("Автор, название или серия:", "Author, title or series:"));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let arrow = if self.side_open == look.is_claude() { "◂" } else { "▸" };
-                if ui.button(format!("Панель {arrow}")).clicked() {
+                if ui.button(tr!("Панель {arrow}", "Panel {arrow}")).clicked() {
                     self.side_open = !self.side_open;
                 }
                 let (edit, new) = text_field(ui, &mut self.filter.query, true);
@@ -93,14 +99,14 @@ impl Search {
     /// Что выбрано на панели, и буквы авторов для жанра.
     fn chosen_row(&mut self, ui: &mut egui::Ui) -> bool {
         let name = match (&self.filter.section, &self.filter.series) {
-            (Some(s), _) => format!("Жанр: {s}"),
-            (_, Some(s)) => format!("Серия: {s}"),
+            (Some(s), _) => tr!("Жанр: {}", "Genre: {}", shown(s)),
+            (_, Some(s)) => tr!("Серия: {s}", "Series: {s}"),
             _ => return false,
         };
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(name).strong());
-            if ui.button("✖").on_hover_text("Искать во всей библиотеке").clicked() {
+            if ui.button("✖").on_hover_text(t("Искать во всей библиотеке", "Search the whole library")).clicked() {
                 (self.filter.section, self.filter.letter, self.filter.series) = (None, None, None);
                 changed = true;
             }
@@ -110,7 +116,7 @@ impl Search {
             ui.spacing_mut().item_spacing.x = 2.0;
             let all = [None].into_iter().chain(self.letters.iter().map(|(l, _)| Some(l.clone())));
             for l in all {
-                if ui.selectable_label(self.filter.letter == l, l.as_deref().unwrap_or("Все")).clicked() {
+                if ui.selectable_label(self.filter.letter == l, l.as_deref().unwrap_or(t("Все", "All"))).clicked() {
                     self.filter.letter = l;
                     changed = true;
                 }
@@ -134,14 +140,14 @@ impl Search {
 
     fn side(&mut self, ui: &mut egui::Ui) -> bool {
         ui.add_space(4.0);
-        let name = |s| if s == Side::Genres { "Жанры" } else { "Серии" };
+        let name = |s| if s == Side::Genres { t("Жанры", "Genres") } else { t("Серии", "Series") };
         ComboBox::from_id_salt("side").selected_text(name(self.side)).width(ui.available_width()).show_ui(ui, |ui| {
             for s in [Side::Genres, Side::Series] {
                 ui.selectable_value(&mut self.side, s, name(s));
             }
         });
         if self.side == Side::Series {
-            let hint = TextEdit::singleline(&mut self.series_query).hint_text("Найти серию…").desired_width(f32::INFINITY);
+            let hint = TextEdit::singleline(&mut self.series_query).hint_text(t("Найти серию…", "Find a series…")).desired_width(f32::INFINITY);
             if ui.add(hint).changed() {
                 self.filter_series();
             }
@@ -158,7 +164,7 @@ impl Search {
                     Side::Series => (&self.series[self.series_found[i]], &self.filter.series),
                 };
                 let on = chosen.as_ref() == Some(text);
-                let button = egui::Button::selectable(on, format!("{text}  ({n})")).truncate();
+                let button = egui::Button::selectable(on, format!("{}  ({n})", if self.side == Side::Genres { shown(text) } else { text })).truncate();
                 let row = ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), height),
                     egui::Layout::left_to_right(Align::Center).with_main_justify(true).with_main_align(Align::Min),
@@ -181,16 +187,16 @@ pub fn text_field(ui: &mut egui::Ui, text: &mut String, on: bool) -> (egui::Resp
     let edit = ui.add_enabled(on, TextEdit::singleline(text).desired_width(f32::INFINITY));
     let mut changed = edit.changed();
     edit.context_menu(|ui| {
-        if ui.button("Вставить").clicked() {
+        if ui.button(t("Вставить", "Paste")).clicked() {
             edit.request_focus();
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             ui.close();
         }
-        if ui.button("Скопировать всё").clicked() {
+        if ui.button(t("Скопировать всё", "Copy all")).clicked() {
             ui.ctx().copy_text(text.clone());
             ui.close();
         }
-        if ui.button("Очистить").clicked() {
+        if ui.button(t("Очистить", "Clear")).clicked() {
             text.clear();
             changed = true;
             ui.close();

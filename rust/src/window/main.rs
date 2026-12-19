@@ -12,6 +12,8 @@ mod shot;
 mod sort_tab;
 mod worker;
 
+use fb2sorter::lang::{self, english, t};
+use fb2sorter::tr;
 use eframe::egui::{self, Align, Panel};
 use fb2sorter::index::Filter;
 use colors::Colors;
@@ -107,7 +109,7 @@ impl Window {
         self.number += 1;
         self.indexing = None;
         self.search.list.show(Vec::new());
-        self.search.list.status = "Открываю индекс…".into();
+        self.search.list.status = t("Открываю индекс…", "Opening the index…").into();
         self.fav_list.show(Vec::new());
         self.fav_list.status.clear();
         self.favs.clear();
@@ -129,7 +131,7 @@ impl Window {
             match a {
                 Answer::Lists { count, size, sections, series, favs } => {
                     let size = size.map_or(String::new(), |s| format!(", {}", gb(s)));
-                    self.search.list.status = format!("В библиотеке книг: {count}{size}, серий: {}", series.len());
+                    self.search.list.status = tr!("В библиотеке книг: {count}{size}, серий: {}", "Books in the library: {count}{size}, series: {}", series.len());
                     self.search.set_lists(sections, series);
                     self.favs = favs;
                     if self.search.filter != Filter::default() {
@@ -141,15 +143,19 @@ impl Window {
                     let cleared = filter == Filter::default();
                     self.search.found(filter, books, total, letters, ms);
                     if cleared {
-                        self.search.list.status = "Начните вводить запрос или выберите жанр или серию.".into();
+                        self.search.list.status = t("Начните вводить запрос или выберите жанр или серию.", "Start typing, or pick a genre or a series.").into();
                     }
                 }
                 Answer::Favorites(books) => {
                     self.fav_list.status = match books.len() {
-                        0 => "В избранном пока пусто. Отметить книгу можно на вкладке «Поиск»: кнопкой «☆ В избранное», \
-                              правой кнопкой мыши или клавишей Insert."
-                            .into(),
-                        n => format!("В избранном книг: {n}"),
+                        0 => t(
+                            "В избранном пока пусто. Отметить книгу можно на вкладке «Поиск»: кнопкой «☆ В избранное», \
+                             правой кнопкой мыши или клавишей Insert.",
+                            "Favorites are empty. Mark a book on the Search tab: with the “☆ Add to favorites” button, \
+                             the right mouse button or the Insert key.",
+                        )
+                        .into(),
+                        n => tr!("В избранном книг: {n}", "Books in favorites: {n}"),
                     };
                     self.fav_list.show(books);
                 }
@@ -158,15 +164,15 @@ impl Window {
                 Answer::Updated(result) => {
                     self.indexing = None;
                     let note = match result {
-                        Ok(n) => format!("Индекс готов, книг: {n}"),
-                        Err(e) => format!("Ошибка индекса: {e}"),
+                        Ok(n) => tr!("Индекс готов, книг: {n}", "Index is ready, books: {n}"),
+                        Err(e) => tr!("Ошибка индекса: {e}", "Index error: {e}"),
                     };
                     self.index_note = Some((note, Instant::now()));
                     self.send(Ask::Reload);
                 }
                 Answer::Failed(e) => {
                     self.indexing = None;
-                    self.search.list.status = format!("Ошибка: {e}");
+                    self.search.list.status = tr!("Ошибка: {e}", "Error: {e}");
                     self.fav_list.status = self.search.list.status.clone();
                 }
             }
@@ -224,38 +230,58 @@ impl Window {
 
     fn show_help(&mut self, ctx: &egui::Context) {
         let topic = match self.tab {
-            Tab::Sort => "Сортировка",
-            Tab::Search => "Поиск",
-            Tab::Favorites => "Избранное",
+            Tab::Sort => t("Сортировка", "Sorting"),
+            Tab::Search => t("Поиск", "Search"),
+            Tab::Favorites => t("Избранное", "Favorites"),
         };
         self.help.show_topic(ctx, topic);
     }
 
     fn view_menu(&mut self, ui: &mut egui::Ui) {
-        for (l, _, name) in LOOKS {
-            if ui.selectable_label(self.look == l, name).clicked() {
+        for (l, _, ru, en) in LOOKS {
+            if ui.selectable_label(self.look == l, t(ru, en)).clicked() {
                 self.set_look(ui.ctx(), l);
                 ui.close();
             }
         }
-        if ui.button("Свои цвета…").clicked() {
+        if ui.button(t("Свои цвета…", "Custom colors…")).clicked() {
             self.colors = Some(Colors::new(&self.set));
             ui.close();
         }
         ui.separator();
         // меню не закрывается, чтобы нажать несколько раз подряд
         let now = look::font_step(&self.set);
-        for (name, key, step) in [("Крупнее шрифт", "Ctrl +", now + 1), ("Мельче шрифт", "Ctrl −", now - 1), ("Обычный размер", "Ctrl 0", 0)] {
+        for (name, key, step) in [(t("Крупнее шрифт", "Larger font"), "Ctrl +", now + 1), (t("Мельче шрифт", "Smaller font"), "Ctrl −", now - 1), (t("Обычный размер", "Default size"), "Ctrl 0", 0)] {
             if ui.add(egui::Button::new(name).shortcut_text(key)).clicked() {
                 self.set_font(ui.ctx(), step);
             }
+        }
+        ui.separator();
+        ui.label("Язык / Language");
+        for (on, name) in [(false, "Русский"), (true, "English")] {
+            if ui.selectable_label(english() == on, name).clicked() && english() != on {
+                self.set.save(&[("language", if on { "en" } else { "ru" }.into())]);
+                self.set_language(ui.ctx(), on);
+                ui.close();
+            }
+        }
+    }
+
+    /// Меняет язык сразу, без перезапуска. Журнал сортировки остаётся как был.
+    fn set_language(&mut self, ctx: &egui::Context, english: bool) {
+        lang::set_english(english);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title().into()));
+        self.sort.new_language();
+        (self.disk, self.index_note) = (None, None);
+        if !self.opened.as_os_str().is_empty() {
+            self.send(Ask::Reload); // строки под списками придут уже на новом языке
         }
     }
 
     fn tabs(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            for (tab, name) in [(Tab::Sort, "Сортировка"), (Tab::Search, "Поиск"), (Tab::Favorites, "★ Избранное")] {
+            for (tab, name) in [(Tab::Sort, t("Сортировка", "Sorting")), (Tab::Search, t("Поиск", "Search")), (Tab::Favorites, t("★ Избранное", "★ Favorites"))] {
                 if ui.selectable_label(self.tab == tab, name).clicked() && self.tab != tab {
                     self.tab = tab;
                     self.search.focus = tab == Tab::Search;
@@ -265,10 +291,10 @@ impl Window {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Справка").clicked() {
+                if ui.button(t("Справка", "Help")).clicked() {
                     self.show_help(ui.ctx());
                 }
-                let menu = egui::containers::menu::MenuButton::new("Вид");
+                let menu = egui::containers::menu::MenuButton::new(t("Вид", "View"));
                 let stay = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
                 menu.config(stay).ui(ui, |ui| self.view_menu(ui));
             });
@@ -283,9 +309,9 @@ impl Window {
         if self.disk.as_ref().is_none_or(old) {
             let text = match sort_tab::disk_space(&library) {
                 Some((drive, free, total)) => {
-                    format!("Библиотека на диске {drive}  свободно {} из {}", gb(free as i64), gb(total as i64))
+                    tr!("Библиотека на диске {drive}  свободно {} из {}", "Library is on drive {drive}  free {} of {}", gb(free as i64), gb(total as i64))
                 }
-                None => "Свободное место: не удалось узнать".into(),
+                None => t("Свободное место: не удалось узнать", "Free space: unknown").into(),
             };
             self.disk = Some((library, Instant::now(), text));
         }
@@ -298,11 +324,11 @@ impl Window {
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| match (self.indexing, &self.index_note) {
                 (Some((done, total)), _) if total > 0 => {
                     self.look.bar(ui, done as f32 / total as f32, Some(140.0));
-                    ui.label(format!("Обновляю индекс для поиска: {done} из {total}"));
+                    ui.label(tr!("Обновляю индекс для поиска: {done} из {total}", "Updating the search index: {done} of {total}"));
                 }
                 (Some(_), _) => {
                     ui.spinner();
-                    ui.label("Проверяю библиотеку…");
+                    ui.label(t("Проверяю библиотеку…", "Checking the library…"));
                 }
                 (None, Some((note, _))) => {
                     ui.label(note);
@@ -310,8 +336,8 @@ impl Window {
                 }
                 _ if self.sort.running() || !self.opened.is_dir() => {}
                 _ => {
-                    let button = ui.small_button("Обновить индекс");
-                    renew = button.on_hover_text("Нужно, если вы сами добавили или убрали книги в папке библиотеки").clicked();
+                    let button = ui.small_button(t("Обновить индекс", "Update index"));
+                    renew = button.on_hover_text(t("Нужно, если вы сами добавили или убрали книги в папке библиотеки", "Use this if you added or removed books in the library folder yourself")).clicked();
                 }
             });
         });
@@ -355,8 +381,8 @@ impl Window {
             self.ask_quit = true;
         }
         if self.ask_quit {
-            let text = "Сортировка ещё идёт. Остановить и выйти?";
-            match sort_tab::modal(ctx, self.look, "Сортировщик", text, "Остановить и выйти", Some("Продолжить")) {
+            let text = t("Сортировка ещё идёт. Остановить и выйти?", "Sorting is still running. Stop it and exit?");
+            match sort_tab::modal(ctx, self.look, t("Сортировщик", "Sorter"), text, t("Остановить и выйти", "Stop and exit"), Some(t("Продолжить", "Continue"))) {
                 Some(true) => {
                     self.ask_quit = false;
                     self.sort.stop();
@@ -427,13 +453,14 @@ impl eframe::App for Window {
     }
 }
 
-/// Байты в «12,3 ГБ» / «850 МБ».
+/// Байты в «12,3 ГБ» / «850 МБ», по-английски «12.3 GB».
 fn gb(n: i64) -> String {
     let n = n as f64 / 1048576.0;
     if n >= 1024.0 {
-        return format!("{:.1} ГБ", n / 1024.0).replace('.', ",");
+        let n = format!("{:.1}", n / 1024.0);
+        return if english() { n + " GB" } else { n.replace('.', ",") + " ГБ" };
     }
-    format!("{n:.0} МБ")
+    tr!("{n:.0} МБ", "{n:.0} MB")
 }
 
 fn explorer(arg: String) {
@@ -452,11 +479,16 @@ fn icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(&ico[start..]).unwrap_or_default()
 }
 
+fn title() -> &'static str {
+    t("Сортировщик fb2", "fb2 Sorter")
+}
+
 fn main() -> eframe::Result {
     let set = Settings::load();
+    lang::set_english(set.get("language") == Some("en"));
     let options = eframe::NativeOptions { viewport: place::restore(&set).with_icon(icon()), ..Default::default() };
     eframe::run_native(
-        "Сортировщик fb2",
+        title(),
         options,
         Box::new(|cc| {
             let mut w = Window::new(&cc.egui_ctx, set);
