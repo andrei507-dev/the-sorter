@@ -235,7 +235,7 @@ impl Library<'_> {
                 }
                 // путь прежний: на нём держатся «Избранное» и место книги в библиотеке
                 if !self.dry_run {
-                    replace_file(&root.join(&path), data)?;
+                    write_book(&root.join(&path), data)?;
                 }
                 self.seen.insert(digest, path.clone());
                 self.stats.replaced += 1;
@@ -279,7 +279,7 @@ impl Library<'_> {
         if !self.dry_run {
             let full = root.join(&dest);
             std::fs::create_dir_all(full.parent().unwrap_or(root))?;
-            std::fs::write(full, data)?;
+            write_book(&full, data)?;
         }
         self.seen.insert(digest, dest.clone());
         self.used.insert(lower(&dest));
@@ -358,8 +358,9 @@ fn scan_series(dir: &Path, name: &str) -> io::Result<Vec<SeriesBook>> {
     Ok(out)
 }
 
-/// Заменяет книгу целиком: сначала пишет рядом, поэтому сбой старую книгу не испортит.
-fn replace_file(path: &Path, data: &[u8]) -> io::Result<()> {
+/// Пишет книгу рядом под временным именем и только потом даёт ей настоящее:
+/// обрыв работы не оставит обрезанную книгу и не испортит прежнюю.
+fn write_book(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let done = std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, path));
