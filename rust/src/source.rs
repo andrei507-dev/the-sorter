@@ -1,0 +1,261 @@
+//! Откуда берём книги: папка с подпапками, архив zip или один файл fb2. Только чтение.
+
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::os::windows::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use unicode_normalization::UnicodeNormalization;
+use zip::ZipArchive;
+
+const SYSTEM_DIRS: &[&str] = &["$recycle.bin", "system volume information", "__macosx"];
+
+/// Сетевая папка иногда отвечает ошибкой, а через секунду всё читается.
+fn retry<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    for pause in [500, 1000, 2000] {
+        match action() {
+            Err(e) if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => {
+                std::thread::sleep(Duration::from_millis(pause))
+            }
+            other => return other,
+        }
+    }
+    action()
+}
+
+/// Приставка \\?\ разрешает пути длиннее 260 знаков.
+pub fn long_path(p: &Path) -> PathBuf {
+    let full = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = full.to_string_lossy().into_owned();
+    if s.starts_with(r"\\?\") {
+        full
+    } else if let Some(net) = s.strip_prefix(r"\\") {
+        PathBuf::from(format!(r"\\?\UNC\{net}"))
+    } else {
+        PathBuf::from(format!(r"\\?\{s}"))
+    }
+}
+
+/// Открытый архив, который могут читать сразу несколько ядер: у каждого своё место в файле.
+#[derive(Clone)]
+struct SharedFile {
+    file: Arc<File>,
+    pos: u64,
+    len: u64,
+}
+
+impl Read for SharedFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.seek_read(buf, self.pos)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for SharedFile {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let new = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::End(d) => self.len.checked_add_signed(d),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+        };
+        self.pos = new.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        Ok(self.pos)
+    }
+}
+
+type Archive = ZipArchive<SharedFile>;
+
+fn open_zip(path: &Path) -> Result<Archive, String> {
+    let file = retry(|| File::open(path)).map_err(|e| e.to_string())?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    ZipArchive::new(SharedFile { file: Arc::new(file), pos: 0, len }).map_err(|e| e.to_string())
+}
+
+/// «._имя.fb2» — служебные файлы macOS, а не книги.
+fn is_book(name: &str) -> bool {
+    ends_with(name, ".fb2") && !name.rsplit('/').next().unwrap_or("").starts_with("._")
+}
+
+/// (номер в архиве, имя, размер) для каждой книги.
+fn zip_books(z: &mut Archive) -> Vec<(usize, String, u64)> {
+    (0..z.len())
+        .filter_map(|i| {
+            let f = z.by_index_raw(i).ok()?;
+            let name = f.name().replace('\\', "/");
+            is_book(&name).then(|| (i, name, f.size()))
+        })
+        .collect()
+}
+
+/// Одна книга источника: как её зовут и где она лежит.
+#[derive(Clone)]
+pub struct Item {
+    pub name: String,
+    pub size: u64,
+    place: Place,
+}
+
+#[derive(Clone)]
+enum Place {
+    File(PathBuf),
+    Zip { path: Arc<PathBuf>, index: usize, archive: Option<Archive> },
+    Broken(String),
+}
+
+impl Item {
+    pub fn read(&self) -> io::Result<Vec<u8>> {
+        match &self.place {
+            Place::File(p) => retry(|| std::fs::read(p)),
+            Place::Broken(e) => Err(bad(format!("архив не открывается: {e}"))),
+            Place::Zip { path, index, archive } => {
+                if let Some(z) = archive {
+                    match unzip(z.clone(), *index, self.size) {
+                        // ошибка самой Windows: сеть моргнула, ниже откроем архив заново
+                        Err(e) if e.raw_os_error().is_some() => {}
+                        other => return other,
+                    }
+                }
+                retry(|| unzip(open_zip(path).map_err(bad)?, *index, self.size))
+            }
+        }
+    }
+
+    /// Та же книга, но без открытого архива: чтобы не держать его открытым до конца работы.
+    pub fn detached(&self) -> Item {
+        let place = match &self.place {
+            Place::Zip { path, index, .. } => Place::Zip { path: path.clone(), index: *index, archive: None },
+            other => other.clone(),
+        };
+        Item { name: self.name.clone(), size: self.size, place }
+    }
+}
+
+fn bad(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, e)
+}
+
+fn unzip(mut z: Archive, index: usize, size: u64) -> io::Result<Vec<u8>> {
+    let mut f = z.by_index(index).map_err(io::Error::from)?;
+    let mut data = Vec::with_capacity(size.min(256 << 20) as usize);
+    f.read_to_end(&mut data)?;
+    Ok(data)
+}
+
+/// Список файлов источника. Составляется один раз, большая сетевая папка обходится долго.
+pub struct Source {
+    root: PathBuf,
+    files: Vec<(PathBuf, u64)>,
+    pub errors: Vec<String>,
+    pub folders: usize,
+    pub books: usize,
+    pub size: u64,
+}
+
+fn ends_with(name: &str, ext: &str) -> bool {
+    name.to_lowercase().ends_with(ext)
+}
+
+impl Source {
+    pub fn new(src: &Path) -> Self {
+        Source { root: long_path(src), files: vec![], errors: vec![], folders: 0, books: 0, size: 0 }
+    }
+
+    /// Путь внутри папки: по нему книгу легко найти среди многих подпапок.
+    fn shown(&self, path: &Path) -> String {
+        let rel = path.strip_prefix(&self.root).unwrap_or(path);
+        let name = if rel.as_os_str().is_empty() { path.file_name().unwrap_or_default() } else { rel.as_os_str() };
+        name.to_string_lossy().nfc().collect() // macOS хранит «й» двумя знаками
+    }
+
+    /// Обходит папку. stop() -> true прерывает, тогда ответ false.
+    pub fn scan(&mut self, progress: &dyn Fn(&Source), stop: &dyn Fn() -> bool) -> io::Result<bool> {
+        let meta = std::fs::metadata(&self.root)?;
+        if meta.is_file() {
+            self.add(self.root.clone(), meta.len());
+            return Ok(true);
+        }
+        let mut queue = vec![self.root.clone()];
+        while let Some(folder) = queue.pop() {
+            let list = retry(|| {
+                std::fs::read_dir(&folder)?
+                    .map(|e| {
+                        let e = e?;
+                        let m = e.metadata()?;
+                        Ok((e.file_name(), e.path(), m.is_dir(), m.len()))
+                    })
+                    .collect::<io::Result<Vec<_>>>()
+            });
+            let mut entries = match list {
+                Ok(v) => v,
+                Err(e) => {
+                    self.errors.push(format!("{}: папка не читается: {e}", self.shown(&folder)));
+                    continue;
+                }
+            };
+            entries.sort();
+            self.folders += 1;
+            let mut inner = Vec::new();
+            for (name, path, is_dir, size) in entries {
+                if stop() {
+                    return Ok(false);
+                }
+                let name = name.to_string_lossy();
+                if is_dir {
+                    if !name.starts_with('.') && !SYSTEM_DIRS.contains(&name.to_lowercase().as_str()) {
+                        inner.push(path);
+                    }
+                } else if (ends_with(&name, ".fb2") || ends_with(&name, ".zip")) && !name.starts_with("._") {
+                    self.add(path, size);
+                }
+            }
+            queue.extend(inner.into_iter().rev());
+            progress(self);
+        }
+        Ok(true)
+    }
+
+    fn add(&mut self, path: PathBuf, size: u64) {
+        if ends_with(&path.to_string_lossy(), ".fb2") {
+            self.books += 1;
+            self.size += size;
+        } else {
+            match open_zip(&path) {
+                Ok(mut z) => {
+                    let books = zip_books(&mut z);
+                    self.books += books.len();
+                    self.size += books.iter().map(|b| b.2).sum::<u64>();
+                }
+                Err(_) => self.books += 1, // битый архив: при сортировке попадёт в ошибки
+            }
+        }
+        self.files.push((path, size));
+    }
+
+    pub fn alive(&self) -> bool {
+        retry(|| std::fs::metadata(&self.root)).is_ok()
+    }
+
+    /// Все книги по очереди. Архивы открываются по одному, когда до них доходит дело.
+    pub fn items(&self) -> impl Iterator<Item = Item> + '_ {
+        self.files.iter().flat_map(move |(path, size)| {
+            let shown = self.shown(path);
+            if ends_with(&path.to_string_lossy(), ".fb2") {
+                return vec![Item { name: shown, size: *size, place: Place::File(path.clone()) }];
+            }
+            let mut z = match open_zip(path) {
+                Ok(z) => z,
+                Err(e) => return vec![Item { name: shown, size: 0, place: Place::Broken(e) }],
+            };
+            let books = zip_books(&mut z);
+            let path = Arc::new(path.clone());
+            let item = |(index, inner, size)| Item {
+                name: format!("{shown}/{inner}"),
+                size,
+                place: Place::Zip { path: path.clone(), index, archive: Some(z.clone()) },
+            };
+            books.into_iter().map(item).collect()
+        })
+    }
+}

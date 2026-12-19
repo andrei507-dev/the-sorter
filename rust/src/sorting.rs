@@ -1,0 +1,494 @@
+//! Сама сортировка: берёт книги из источника и раскладывает копии по библиотеке.
+
+use crate::fb2::{self, Book};
+use crate::index::{self, Index};
+use crate::report::Report;
+use crate::source::{Item, Source};
+use crate::{names, text};
+use rayon::prelude::*;
+use sha1::{Digest, Sha1};
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
+pub struct Options {
+    pub dry_run: bool,
+    pub min_pages: usize,
+    pub sections: Option<HashSet<String>>, // None — все разделы
+}
+
+#[derive(Debug, Default)]
+pub struct Stats {
+    pub total: usize,
+    pub copied: usize,
+    pub not_chosen: usize,
+    pub junk: usize,
+    pub already: usize,
+    pub replaced: usize,
+    pub same_edition: usize,
+    pub duplicates: usize,
+    pub no_description: usize,
+    pub errors: usize,
+    pub series_files: usize,
+    pub stopped: bool,
+    pub bytes_total: u64,
+    pub bytes_copied: i64,
+    pub bytes_skipped: u64,
+    pub error_list: Vec<String>,
+    pub swaps: Vec<String>,
+}
+
+impl std::fmt::Display for Stats {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let mut rows = vec![
+            ("всего", self.total),
+            ("скопировано", self.copied),
+            ("пропущено (жанр не выбран)", self.not_chosen),
+            ("пропущено (мусор и короткие)", self.junk),
+            ("уже в библиотеке", self.already),
+            ("заменено лучшим вариантом", self.replaced),
+            ("такое издание уже есть", self.same_edition),
+            ("дубликатов", self.duplicates),
+            ("без описания", self.no_description),
+            ("ошибок", self.errors),
+            ("файлов серий", self.series_files),
+        ];
+        if self.stopped {
+            rows.push(("прервано", 1));
+        }
+        let text: Vec<_> = rows.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+        f.write_str(&text.join(", "))
+    }
+}
+
+/// Книга, с которой уже сделано всё, что можно делать на любом ядре независимо от других книг.
+struct Prepared {
+    item: Item,
+    result: io::Result<Ready>,
+}
+
+struct Ready {
+    data: Vec<u8>,
+    book: Option<Book>,
+    section: &'static str,
+    verdict: Verdict,
+}
+
+enum Verdict {
+    NotChosen,
+    Junk(String),
+    Take([u8; 20]), // отпечаток файла
+}
+
+fn prepare(item: Item, opt: &Options) -> Prepared {
+    let result = item.read().map(|data| {
+        let book = fb2::parse(&data);
+        let section = names::section_of(book.as_ref());
+        let verdict = if opt.sections.as_ref().is_some_and(|s| !s.contains(section)) {
+            Verdict::NotChosen
+        } else if let Some(reason) = text::skip_reason(&data, book.as_ref(), &item.name, opt.min_pages) {
+            Verdict::Junk(reason)
+        } else {
+            Verdict::Take(Sha1::digest(&data).into())
+        };
+        Ready { data, book, section, verdict }
+    });
+    Prepared { item: item.detached(), result }
+}
+
+/// Книга, которая уже есть в библиотеке.
+struct Known {
+    path: PathBuf, // внутри библиотеки
+    size: u64,
+    item: Option<Item>, // при пробном прогоне книги на диске нет, её читаем из источника
+}
+
+/// Строка файла «Серия ….txt».
+struct SeriesBook {
+    num: String,
+    title: String,
+    year: String,
+    file: String,
+    annotation: String,
+}
+
+struct Library<'a> {
+    root: &'a Path,
+    dry_run: bool,
+    stats: Stats,
+    catalog: HashMap<(String, String), Vec<Known>>, // автор и название -> книги
+    seen: HashMap<[u8; 20], PathBuf>,
+    used: HashSet<String>, // занятые пути, без учёта больших и маленьких букв
+    series: Vec<(PathBuf, String, Vec<SeriesBook>)>,
+    series_at: HashMap<(String, String), usize>,
+}
+
+fn key(author: &str, title: &str) -> (String, String) {
+    (text::norm(author), text::norm(title))
+}
+
+fn first_author(b: &Book) -> &str {
+    b.authors.first().map_or("", |a| a.as_str())
+}
+
+fn lower(p: &Path) -> String {
+    p.to_string_lossy().to_lowercase()
+}
+
+fn name_of(p: &Path) -> String {
+    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+fn read_head(path: &Path) -> io::Result<Vec<u8>> {
+    let mut head = Vec::new();
+    std::fs::File::open(path)?.take(fb2::HEAD_LIMIT as u64).read_to_end(&mut head)?;
+    Ok(head)
+}
+
+impl Library<'_> {
+    /// Узнаёт из индекса, какие книги уже лежат в библиотеке.
+    fn load(&mut self, indexing: &dyn Fn(usize, usize), stop: &dyn Fn() -> bool) -> index::Result<()> {
+        let mut ix = Index::open(self.root)?;
+        ix.update(indexing, stop)?;
+        for (path, size, author, title) in ix.catalog()? {
+            let first = author.split("; ").next().unwrap_or("");
+            let known = Known { path: PathBuf::from(path), size, item: None };
+            self.catalog.entry(key(first, &title)).or_default().push(known);
+        }
+        Ok(())
+    }
+
+    fn note_series(&mut self, b: &Book, path: &Path) {
+        if b.series.is_empty() {
+            return;
+        }
+        let folder = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        let at = *self.series_at.entry((lower(&folder), b.series.clone())).or_insert_with(|| {
+            self.series.push((folder, b.series.clone(), Vec::new()));
+            self.series.len() - 1
+        });
+        self.series[at].2.push(SeriesBook {
+            num: b.series_num.clone(),
+            title: b.title.clone(),
+            year: b.year.clone(),
+            file: name_of(path),
+            annotation: b.annotation.clone(),
+        });
+    }
+
+    fn taken(&self, rel: &Path) -> bool {
+        self.used.contains(&lower(rel)) || self.root.join(rel).exists()
+    }
+
+    /// Кладёт книгу в библиотеку. Возвращает (что сделано, путь внутри библиотеки).
+    fn place(
+        &mut self,
+        item: &Item,
+        data: &[u8],
+        book: Option<&Book>,
+        digest: [u8; 20],
+    ) -> io::Result<(&'static str, PathBuf)> {
+        if let Some(path) = self.seen.get(&digest) {
+            self.stats.duplicates += 1;
+            return Ok(("дубликат", path.clone()));
+        }
+        let root = self.root;
+        let read = |k: &Known| match &k.item {
+            Some(i) => i.read(),
+            None => std::fs::read(root.join(&k.path)),
+        };
+        let titled = book.filter(|b| !b.title.is_empty());
+        let catalog_key = titled.map(|b| key(first_author(b), &b.title));
+        let twins = catalog_key.as_ref().and_then(|k| self.catalog.get(k)).map_or(&[][..], |v| v);
+        let had_twins = !twins.is_empty();
+
+        // 1. ровно этот файл уже есть
+        let same = twins.iter().find(|k| k.size == data.len() as u64 && read(k).is_ok_and(|d| d == data));
+        if let (Some(path), Some(b)) = (same.map(|k| k.path.clone()), book) {
+            self.stats.already += 1;
+            self.seen.insert(digest, path.clone());
+            self.note_series(b, &path);
+            return Ok(("уже в библиотеке", path));
+        }
+
+        // 2. то же издание в другом варианте: остаётся лучший
+        if let (Some(b), Some(k), true) = (book, &catalog_key, had_twins) {
+            let new = text::Variant::new(data);
+            let mut best: Option<(usize, text::Variant, usize)> = None;
+            for (i, twin) in twins.iter().enumerate() {
+                let Ok(raw) = read(twin) else { continue };
+                if !fb2::parse(&raw).is_some_and(|old| text::same_edition(b, &old)) {
+                    continue;
+                }
+                let old = text::Variant::new(&raw);
+                if new.same_text(&old) && best.as_ref().is_none_or(|x| old.better_than(&x.1)) {
+                    best = Some((i, old, text::count_pages(&raw)));
+                }
+            }
+            if let Some((i, old, old_pages)) = best {
+                let (path, old_size) = (twins[i].path.clone(), twins[i].size);
+                if !new.better_than(&old) {
+                    self.seen.insert(digest, path.clone());
+                    self.stats.same_edition += 1;
+                    return Ok(("такое издание уже есть, вариант в библиотеке не хуже", path));
+                }
+                // путь прежний: на нём держатся «Избранное» и место книги в библиотеке
+                if !self.dry_run {
+                    replace_file(&root.join(&path), data)?;
+                }
+                self.seen.insert(digest, path.clone());
+                self.stats.replaced += 1;
+                self.stats.bytes_copied += data.len() as i64 - old_size as i64;
+                self.stats.swaps.push(format!(
+                    "{} (картинок: было {}, стало {}; страниц: было {old_pages}, стало {})",
+                    path.display(),
+                    old.images,
+                    new.images,
+                    text::count_pages(data)
+                ));
+                if let Some(known) = self.catalog.get_mut(k).and_then(|v| v.get_mut(i)) {
+                    known.size = data.len() as u64;
+                    known.item = self.dry_run.then(|| item.clone());
+                }
+                self.note_series(b, &path);
+                return Ok(("заменяет вариант похуже", path));
+            }
+        }
+
+        // 3. новая книга или другое издание
+        let base = names::target_path(book, &item.name);
+        let mut dest = base.clone();
+        if self.taken(&dest) {
+            if std::fs::read(root.join(&dest)).is_ok_and(|d| d == data) {
+                self.stats.already += 1;
+                self.seen.insert(digest, dest.clone());
+                return Ok(("уже в библиотеке", dest));
+            }
+            if let Some(p) = names::edition_names(&dest, book).into_iter().find(|p| !self.taken(p)) {
+                dest = p;
+            }
+        }
+        let file = name_of(&base);
+        let stem = names::stem(&file);
+        let mut n = 2;
+        while self.taken(&dest) {
+            dest = base.with_file_name(format!("{stem} {n}{}", &file[stem.len()..])); // отличить нечем -> « 2», « 3»…
+            n += 1;
+        }
+        if !self.dry_run {
+            let full = root.join(&dest);
+            std::fs::create_dir_all(full.parent().unwrap_or(root))?;
+            std::fs::write(full, data)?;
+        }
+        self.seen.insert(digest, dest.clone());
+        self.used.insert(lower(&dest));
+        if let Some(k) = catalog_key {
+            let item = self.dry_run.then(|| item.clone());
+            self.catalog.entry(k).or_default().push(Known { path: dest.clone(), size: data.len() as u64, item });
+        }
+        if let Some(b) = book {
+            self.note_series(b, &dest);
+        }
+        self.stats.copied += 1;
+        self.stats.bytes_copied += data.len() as i64;
+        Ok((if had_twins { "другое издание" } else { "ok" }, dest))
+    }
+
+    /// Файлы «Серия ….txt»: список книг по порядку, годы и короткие аннотации.
+    fn write_series(&mut self) -> io::Result<()> {
+        for (folder, name, mut books) in std::mem::take(&mut self.series) {
+            let dir = self.root.join(&folder);
+            if !self.dry_run && dir.is_dir() {
+                // пересобираем по всей папке автора, чтобы учесть книги из прошлых запусков
+                let all = scan_series(&dir, &name)?;
+                if !all.is_empty() {
+                    books = all;
+                }
+            }
+            if books.len() < 2 {
+                continue; // одна книга — обычно издательская серия, файл не нужен
+            }
+            let number = |b: &SeriesBook| match b.num.as_str() {
+                "" => 1_000_000,
+                n => n.parse().unwrap_or(u128::MAX),
+            };
+            books.sort_by(|a, b| (number(a), &a.title).cmp(&(number(b), &b.title)));
+            let mut lines = vec![format!("Серия: {name}"), format!("Книг в папке: {}", books.len()), String::new()];
+            for b in &books {
+                let num = if b.num.is_empty() { "—  ".to_string() } else { format!("{}. ", b.num) };
+                let year = if b.year.is_empty() { String::new() } else { format!(" ({})", b.year) };
+                lines.push(format!("{num}{}{year}", b.title));
+                lines.push(format!("    Файл: {}", b.file));
+                if !b.annotation.is_empty() {
+                    lines.push(format!("    {}", shorten(&b.annotation)));
+                }
+                lines.push(String::new());
+            }
+            if !self.dry_run {
+                let path = dir.join(names::safe_name(&format!("Серия {name}"), 100) + ".txt");
+                std::fs::write(path, format!("\u{feff}{}", lines.join("\r\n")))?;
+            }
+            self.stats.series_files += 1;
+        }
+        Ok(())
+    }
+}
+
+/// Аннотация до 400 знаков, обрезается по целому слову.
+fn shorten(ann: &str) -> String {
+    match ann.char_indices().nth(400) {
+        None => ann.to_string(),
+        Some((i, _)) => format!("{}…", ann[..i].rsplit_once(' ').map_or(&ann[..i], |x| x.0)),
+    }
+}
+
+fn scan_series(dir: &Path, name: &str) -> io::Result<Vec<SeriesBook>> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir)? {
+        let path = e?.path();
+        let file = name_of(&path);
+        if !file.to_lowercase().ends_with(".fb2") {
+            continue;
+        }
+        if let Some(b) = fb2::parse(&read_head(&path)?).filter(|b| b.series == name) {
+            out.push(SeriesBook { num: b.series_num, title: b.title, year: b.year, file, annotation: b.annotation });
+        }
+    }
+    Ok(out)
+}
+
+/// Заменяет книгу целиком: сначала пишет рядом, поэтому сбой старую книгу не испортит.
+fn replace_file(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let done = std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// Готовит книги порциями на всех ядрах и отправляет дальше в исходном порядке.
+fn prepare_all(source: &Source, opt: &Options, send: mpsc::SyncSender<Vec<Prepared>>) {
+    let (mut batch, mut size) = (Vec::new(), 0);
+    let flush = |batch: &mut Vec<Item>| {
+        let ready = std::mem::take(batch).into_par_iter().map(|i| prepare(i, opt)).collect();
+        send.send(ready).is_ok() // не отправилось — значит, работу остановили
+    };
+    for item in source.items() {
+        size += item.size;
+        batch.push(item);
+        // не больше 128 книг или 256 МБ сразу, чтобы не занять всю память
+        if batch.len() >= 128 || size >= 256 << 20 {
+            size = 0;
+            if !flush(&mut batch) {
+                return;
+            }
+        }
+    }
+    flush(&mut batch);
+}
+
+/// Раскладывает книги. indexing(готово, всего) — ход обновления индекса перед сортировкой,
+/// progress(обработано, имя, байт) вызывается после каждой (пустое имя — книги разложены,
+/// пишутся списки серий), stop() -> true прерывает.
+/// Возвращает итоги и путь отчёта (он создаётся только при пробном прогоне).
+pub fn run(
+    source: &Source,
+    root: &Path,
+    opt: &Options,
+    indexing: &dyn Fn(usize, usize),
+    progress: &dyn Fn(usize, &str, u64),
+    stop: &dyn Fn() -> bool,
+) -> io::Result<(Stats, Option<PathBuf>)> {
+    let root = crate::source::long_path(root);
+    std::fs::create_dir_all(&root)?;
+    let mut lib = Library {
+        root: &root,
+        dry_run: opt.dry_run,
+        stats: Stats { errors: source.errors.len(), error_list: source.errors.clone(), ..Default::default() },
+        catalog: HashMap::new(),
+        seen: HashMap::new(),
+        used: HashSet::new(),
+        series: Vec::new(),
+        series_at: HashMap::new(),
+    };
+    lib.load(indexing, stop).map_err(io::Error::other)?;
+    let now = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+    let report_path = opt.dry_run.then(|| root.join(format!("_отчёт {now}.xlsx")));
+    let mut report = report_path.as_deref().map(Report::create).transpose()?;
+
+    // Раскладывает книги одно ядро, строго по порядку: от порядка зависит,
+    // какая из похожих книг окажется первой. Остальные ядра тем временем готовят следующие.
+    let (send, receive) = mpsc::sync_channel(1);
+    std::thread::scope(|scope| -> io::Result<()> {
+        scope.spawn(move || prepare_all(source, opt, send));
+        let mut unread = 0; // сколько книг подряд не прочиталось
+        for p in receive.into_iter().flatten() {
+            if stop() {
+                lib.stats.stopped = true;
+                break;
+            }
+            lib.stats.total += 1;
+            let name = p.item.name.as_str();
+            unread = if p.result.is_err() { unread + 1 } else { 0 };
+            if let Err(e) = p.result.and_then(|r| handle(&mut lib, &mut report, &p.item, r)) {
+                // одна битая книга не должна останавливать всё
+                lib.stats.errors += 1;
+                lib.stats.error_list.push(format!("{name}: {e}"));
+                if let Some(w) = &mut report {
+                    w.row(&[name, &format!("ошибка: {e}")])?;
+                }
+            }
+            if unread >= 10 {
+                if !source.alive() {
+                    lib.stats.stopped = true;
+                    let text = "Источник перестал отвечать, работа остановлена. Проверьте подключение и запустите ещё раз.";
+                    lib.stats.error_list.push(text.into());
+                    break;
+                }
+                unread = 0;
+            }
+            progress(lib.stats.total, name, lib.stats.bytes_total);
+        }
+        Ok(())
+    })?;
+    progress(lib.stats.total, "", lib.stats.bytes_total);
+    lib.write_series()?;
+    if let Some(w) = report {
+        w.finish()?;
+    }
+    Ok((lib.stats, report_path))
+}
+
+/// Одна подготовленная книга: кладёт её в библиотеку или пропускает и пишет строку отчёта.
+fn handle(lib: &mut Library, report: &mut Option<Report>, item: &Item, r: Ready) -> io::Result<()> {
+    let size = r.data.len() as u64;
+    lib.stats.bytes_total += size;
+    lib.stats.no_description += r.book.is_none() as usize;
+    let (status, section, dest) = match r.verdict {
+        Verdict::NotChosen => {
+            lib.stats.not_chosen += 1;
+            ("пропущено: жанр не выбран".to_string(), r.section.to_string(), String::new())
+        }
+        Verdict::Junk(reason) => {
+            lib.stats.junk += 1;
+            lib.stats.bytes_skipped += size;
+            (format!("пропущено: {reason}"), String::new(), String::new())
+        }
+        Verdict::Take(digest) => {
+            let (status, dest) = lib.place(item, &r.data, r.book.as_ref(), digest)?;
+            let dest = dest.to_string_lossy().into_owned();
+            (status.to_string(), dest.split('\\').next().unwrap_or("").to_string(), dest)
+        }
+    };
+    if let Some(w) = report {
+        let b = r.book.unwrap_or_default();
+        let (authors, codes) = (b.authors.join("; "), b.genres.join(", "));
+        w.row(&[
+            &item.name, &status, &section, &authors, &b.series, &b.series_num, &b.title, &b.year, &b.lang, &codes, &dest,
+        ])?;
+    }
+    Ok(())
+}

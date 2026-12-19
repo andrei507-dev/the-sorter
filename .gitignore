@@ -1,0 +1,17 @@
+# книги и всё, что с ними связано
+/output*/
+/input/
+/запасная копия индекса/
+*.sqlite*
+*.fb2
+*.zip
+*.xlsx
+# личные настройки
+settings.txt
+window.txt
+# то, что создаётся само
+__pycache__/
+/rust/target/
+*.exe
+/rust/proba*.png
+/rust/Пробная библиотека/

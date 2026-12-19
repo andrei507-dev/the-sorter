@@ -1,0 +1,108 @@
+//! Снимок окна для проверки без мышки:
+//! --shot файл.bmp [--tab sort|favorites] [--query слова] [--genre жанр] [--series серия] [--look claude]
+//! [--start] начать сортировку, [--dry] пробный прогон, [--stop-after секунд] остановить, [--wait секунд] ждать до снимка,
+//! [--help-page] открыть справку, [--colors] открыть выбор цветов.
+
+use crate::colors::Colors;
+use crate::search::Side;
+use crate::worker::Ask;
+use crate::{look, Tab, Window};
+use eframe::egui;
+use fb2sorter::index::Filter;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub struct Shot {
+    path: PathBuf,
+    frames: u32,
+    ready: Instant,
+    sorting: bool, // снимок после конца сортировки
+    stop_at: Option<Instant>,
+}
+
+impl Window {
+    pub fn prepare_shot(&mut self, ctx: &egui::Context) {
+        let args: Vec<String> = std::env::args().collect();
+        let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+        let Some(path) = value("--shot") else { return };
+        let wait = value("--wait").and_then(|s| s.parse().ok()).unwrap_or(0);
+        let sorting = args.iter().any(|a| a == "--start");
+        let after = value("--stop-after").and_then(|s| s.parse().ok());
+        self.sort.dry = args.iter().any(|a| a == "--dry");
+        self.shot = Some(Shot {
+            path: path.into(),
+            frames: 0,
+            ready: Instant::now() + Duration::from_secs(wait),
+            sorting,
+            stop_at: after.map(|s| Instant::now() + Duration::from_secs(s)),
+        });
+        if let Some(look) = value("--look").and_then(|l| look::by_key(&l)) {
+            self.look = look;
+            look.apply(ctx, &self.set);
+        }
+        if args.iter().any(|a| a == "--help-page") {
+            ctx.set_embed_viewports(!args.iter().any(|a| a == "--apart")); // на снимок попадает только главное окно
+            self.help.show_topic(ctx, "Поиск");
+        }
+        if args.iter().any(|a| a == "--colors") {
+            self.colors = Some(Colors::new(&self.set));
+        }
+        match value("--tab").as_deref() {
+            Some("sort") => self.tab = Tab::Sort,
+            Some("favorites") => self.tab = Tab::Favorites,
+            _ => {
+                self.search.filter =
+                    Filter { query: value("--query").unwrap_or_default(), section: value("--genre"), series: value("--series"), letter: None };
+                if self.search.filter.series.is_some() {
+                    self.search.side = Side::Series;
+                }
+                self.send(Ask::Find(self.search.filter.clone()));
+            }
+        }
+        if sorting {
+            self.sort.start(ctx, &mut self.set, true);
+        }
+    }
+
+    pub fn take_shot(&mut self, ctx: &egui::Context) {
+        let busy = match self.tab {
+            Tab::Search => !self.search.answered,
+            Tab::Favorites => self.fav_list.status.is_empty(),
+            Tab::Sort => false,
+        };
+        let Some(shot) = &mut self.shot else { return };
+        ctx.request_repaint();
+        if shot.stop_at.is_some_and(|t| Instant::now() > t) {
+            shot.stop_at = None;
+            self.sort.stop();
+        }
+        let early = Instant::now() < shot.ready;
+        if busy || early || (shot.sorting && self.sort.running()) {
+            return;
+        }
+        shot.frames += 1;
+        if shot.frames == 20 {
+            let (path, ctx2) = (shot.path.clone(), ctx.clone());
+            let _ = std::fs::write(path.with_extension("log"), self.sort.log());
+            let save = egui::ScreenshotCallback::new(move |image| {
+                let _ = save_bmp(&path, &image);
+                ctx2.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            });
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(save));
+        }
+    }
+}
+
+fn save_bmp(path: &Path, image: &egui::ColorImage) -> std::io::Result<()> {
+    let [w, h] = image.resolution();
+    let mut out = b"BM".to_vec();
+    for n in [54 + w * h * 4, 0, 54, 40, w, h] {
+        out.extend((n as u32).to_le_bytes());
+    }
+    out.extend([1, 0, 32, 0]);
+    out.extend([0; 24]);
+    for row in image.pixels().chunks(w).rev() {
+        out.extend(row.iter().flat_map(|c| [c.b(), c.g(), c.r(), 255]));
+    }
+    std::fs::write(path, out)
+}

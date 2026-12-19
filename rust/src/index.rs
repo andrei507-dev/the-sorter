@@ -1,0 +1,457 @@
+//! Индекс библиотеки: файл _индекс.sqlite, общий с Python-версией.
+//! В нём список книг для поиска и «Избранное».
+
+use crate::{fb2, names, text};
+use rayon::prelude::*;
+use rusqlite::{functions::FunctionFlags, params, Connection, OptionalExtension, Row, ToSql};
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
+
+pub const INDEX_NAME: &str = "_индекс.sqlite";
+pub const SEARCH_LIMIT: usize = 1000; // сколько найденных книг показывать
+pub const SECTION_LIMIT: usize = 20000;
+
+const FIELDS: &str = "path, mtime, size, author, title, series, num, year, annotation, section, pages";
+const ORDER: &str = "author COLLATE NOCASE, series COLLATE NOCASE, CAST(num AS INTEGER), title COLLATE NOCASE";
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Одна книга в списке.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Entry {
+    pub path: String, // внутри библиотеки
+    pub mtime: f64,   // когда файл изменён
+    pub size: i64,
+    pub author: String,
+    pub title: String,
+    pub series: String,
+    pub num: String,
+    pub year: String,
+    pub annotation: String,
+    pub section: String,
+    pub pages: Option<i64>, // None — посчитать не удалось
+}
+
+fn entry(r: &Row) -> rusqlite::Result<Entry> {
+    Ok(Entry {
+        path: r.get(0)?,
+        mtime: r.get(1)?,
+        size: r.get(2)?,
+        author: r.get(3)?,
+        title: r.get(4)?,
+        series: r.get(5)?,
+        num: r.get(6)?,
+        year: r.get(7)?,
+        annotation: r.get(8)?,
+        section: r.get(9)?,
+        pages: r.get(10)?,
+    })
+}
+
+/// Большие и маленькие буквы, Е и Ё при поиске не различаются.
+fn norm(s: &str) -> String {
+    s.to_lowercase().replace('ё', "е")
+}
+
+/// Первая буква автора для вкладки «Жанры».
+fn letter(author: &str) -> String {
+    match author.trim().chars().next() {
+        Some('Ё' | 'ё') => "Е".to_string(),
+        Some(c) if c.is_alphabetic() => c.to_uppercase().to_string(),
+        _ => "#".to_string(),
+    }
+}
+
+/// Что показать в списке книг. Пустые условия не учитываются.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Filter {
+    pub query: String,
+    pub section: Option<String>,
+    pub letter: Option<String>,
+    pub series: Option<String>,
+}
+
+/// Слова запроса в том виде, который понимает поисковая таблица: "слово"* значит «начинается с».
+fn match_words(query: &str) -> String {
+    norm(query)
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .map(|w| format!("\"{w}\"*"))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+/// Файл книги на диске.
+pub struct BookFile {
+    pub full: PathBuf,
+    pub size: u64,
+    pub mtime: f64,
+}
+
+/// Все книги fb2 в папке библиотеки.
+pub fn library_files(root: &Path) -> io::Result<Vec<BookFile>> {
+    let (mut out, mut queue) = (Vec::new(), vec![root.to_path_buf()]);
+    while let Some(dir) = queue.pop() {
+        for e in std::fs::read_dir(&dir)? {
+            let e = e?;
+            let m = e.metadata()?;
+            if m.is_dir() {
+                queue.push(e.path());
+            } else if e.file_name().to_string_lossy().to_lowercase().ends_with(".fb2") {
+                let t = m.modified()?.duration_since(UNIX_EPOCH).unwrap_or_default();
+                // время считаем так же, как Python, иначе он примет все книги за изменённые
+                let mtime = t.as_secs() as f64 + 1e-9 * t.subsec_nanos() as f64;
+                out.push(BookFile { full: e.path(), size: m.len(), mtime });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Читает книгу с диска и готовит строку индекса.
+fn read_entry(f: &BookFile, path: String) -> Entry {
+    let (book, pages) = match std::fs::read(&f.full) {
+        Ok(raw) => (fb2::parse(&raw).unwrap_or_default(), Some(text::count_pages(&raw) as i64)),
+        Err(_) => Default::default(),
+    };
+    let title = if book.title.is_empty() { names::stem(&path).to_string() } else { book.title };
+    let section = path.split_once('\\').map_or("", |x| x.0).to_string();
+    Entry {
+        mtime: f.mtime,
+        size: f.size as i64,
+        author: book.authors.join("; "),
+        title,
+        series: book.series,
+        num: book.series_num,
+        year: book.year,
+        annotation: book.annotation,
+        section,
+        pages,
+        path,
+    }
+}
+
+/// Что изменилось при обновлении индекса.
+#[derive(Debug, Default)]
+pub struct Updated {
+    pub read: usize,    // прочитано новых и изменённых книг
+    pub removed: usize, // исчезнувших убрано
+}
+
+pub struct Index {
+    library: PathBuf,
+    db: Connection,
+}
+
+impl Index {
+    pub fn open(library: &Path) -> Result<Self> {
+        let db = Connection::open(library.join(INDEX_NAME))?;
+        db.busy_timeout(Duration::from_secs(60))?; // файл может быть занят другой программой
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             CREATE TABLE IF NOT EXISTS books(
+                 id INTEGER PRIMARY KEY, path TEXT UNIQUE, mtime REAL, size INTEGER,
+                 author TEXT, title TEXT, series TEXT, num TEXT, year TEXT,
+                 annotation TEXT, section TEXT, key TEXT);
+             CREATE TABLE IF NOT EXISTS favorites(path TEXT PRIMARY KEY, added REAL);
+             CREATE TABLE IF NOT EXISTS info(key TEXT PRIMARY KEY, value);",
+        )?;
+        let has_pages = db.prepare("SELECT 1 FROM pragma_table_info('books') WHERE name='pages'")?.exists([])?;
+        if !has_pages {
+            db.execute_batch("ALTER TABLE books ADD COLUMN pages INTEGER")?;
+        }
+        db.execute_batch(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(
+                 key, content='books', content_rowid='id', tokenize='unicode61')",
+        )?;
+        let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+        db.create_scalar_function("letter", 1, flags, |c| {
+            Ok(letter(&c.get::<Option<String>>(0)?.unwrap_or_default()))
+        })?;
+        Ok(Index { library: library.to_path_buf(), db })
+    }
+
+    pub fn count(&self) -> Result<usize> {
+        Ok(self.db.query_row("SELECT COUNT(*) FROM books", [], |r| r.get(0))?)
+    }
+
+    /// Размер всех книг в байтах, посчитанный при последнем обновлении.
+    pub fn total_size(&self) -> Result<Option<i64>> {
+        Ok(self.db.query_row("SELECT value FROM info WHERE key='total_size'", [], |r| r.get(0)).optional()?)
+    }
+
+    /// Сверяет индекс с папкой: читает новые и изменённые книги, убирает исчезнувшие.
+    /// stop() -> true прерывает, остальное дочитается в следующий раз.
+    pub fn update(&mut self, progress: &dyn Fn(usize, usize), stop: &dyn Fn() -> bool) -> Result<Updated> {
+        let mut known: HashMap<String, (f64, i64, Option<i64>)> = HashMap::new();
+        {
+            let mut q = self.db.prepare("SELECT path, mtime, size, pages FROM books")?;
+            let rows = q.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?;
+            for row in rows {
+                let (path, v) = row?;
+                known.insert(path, v);
+            }
+        }
+        let mut todo = Vec::new();
+        for f in library_files(&self.library)? {
+            let path = f.full.strip_prefix(&self.library)?.to_string_lossy().into_owned();
+            // книги без числа страниц (из старого индекса) тоже перечитываем
+            let fresh = matches!(known.remove(&path), Some((m, s, Some(_))) if m == f.mtime && s == f.size as i64);
+            if !fresh {
+                todo.push((f, path));
+            }
+        }
+        let mut done = Updated::default();
+        self.db.execute_batch("CREATE INDEX IF NOT EXISTS books_section ON books(section, author)")?;
+        let t = self.db.transaction()?;
+        for path in known.keys() {
+            delete(&t, path)?; // осталось то, чего в папке уже нет
+            done.removed += 1;
+        }
+        t.commit()?;
+        // Книги читают все ядра, в индекс они попадают порциями. Между порциями файл свободен,
+        // и окно может отметить книгу в «Избранном».
+        for part in todo.chunks(64) {
+            if stop() {
+                break;
+            }
+            let rows: Vec<Entry> = part.par_iter().map(|(f, path)| read_entry(f, path.clone())).collect();
+            let t = self.db.transaction()?;
+            for row in &rows {
+                insert(&t, row)?;
+            }
+            t.commit()?;
+            done.read += rows.len();
+            progress(done.read, todo.len());
+        }
+        self.db.execute_batch(
+            "INSERT OR REPLACE INTO info SELECT 'total_size', COALESCE(SUM(size), 0) FROM books;
+             PRAGMA wal_checkpoint(PASSIVE);",
+        )?;
+        Ok(done)
+    }
+
+    /// Путь, размер, автор и название каждой книги: по ним сортировка ищет повторы.
+    pub fn catalog(&self) -> Result<Vec<(String, u64, String, String)>> {
+        let mut q = self.db.prepare("SELECT path, size, author, title FROM books ORDER BY id")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get(2)?, r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn list(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<Entry>> {
+        let mut q = self.db.prepare(sql)?;
+        let rows = q.query_map(args, entry)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Все слова запроса должны встретиться в авторе, названии или серии, хотя бы началом.
+    /// Возвращает (книги, сколько найдено всего).
+    pub fn search(&self, query: &str) -> Result<(Vec<Entry>, usize)> {
+        let m = match_words(query);
+        if m.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        let found = "id IN (SELECT rowid FROM books_fts WHERE books_fts MATCH ?1)";
+        let total = self.db.query_row(&format!("SELECT COUNT(*) FROM books WHERE {found}"), [&m], |r| r.get(0))?;
+        let sql = format!("SELECT {FIELDS} FROM books WHERE {found} ORDER BY {ORDER} LIMIT {SEARCH_LIMIT}");
+        Ok((self.list(&sql, [&m])?, total))
+    }
+
+    /// Книги, которые подходят под все условия сразу: запрос, жанр, буква, серия.
+    /// Возвращает (книги, сколько найдено всего); без условий список пуст.
+    pub fn find(&self, f: &Filter) -> Result<(Vec<Entry>, usize)> {
+        let mut words = match_words(&f.query);
+        if let Some(s) = &f.series {
+            // слова серии есть и в поисковой таблице, с ней не нужно перебирать все книги
+            let more = match_words(s);
+            words = [words, more].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" AND ");
+        }
+        let (mut rules, mut args): (Vec<&str>, Vec<&dyn ToSql>) = (Vec::new(), Vec::new());
+        if !words.is_empty() {
+            rules.push("id IN (SELECT rowid FROM books_fts WHERE books_fts MATCH ?)");
+            args.push(&words);
+        }
+        for (rule, value) in [("section=?", &f.section), ("letter(author)=?", &f.letter), ("series=?", &f.series)] {
+            if let Some(v) = value {
+                rules.push(rule);
+                args.push(v);
+            }
+        }
+        if rules.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        let filter = rules.join(" AND ");
+        let total = self.db.query_row(&format!("SELECT COUNT(*) FROM books WHERE {filter}"), &args[..], |r| r.get(0))?;
+        // серия показывается по номерам, книги без номера в конце
+        let order = match &f.series {
+            Some(_) => format!("num='', CAST(num AS INTEGER), {ORDER}"),
+            None => ORDER.to_string(),
+        };
+        let sql = format!(
+            "SELECT {FIELDS} FROM books WHERE id IN
+             (SELECT id FROM books WHERE {filter} ORDER BY {order} LIMIT {SECTION_LIMIT}) ORDER BY {order}"
+        );
+        Ok((self.list(&sql, &args[..])?, total))
+    }
+
+    /// Все серии по алфавиту и число книг в каждой.
+    pub fn series(&self) -> Result<Vec<(String, usize)>> {
+        let mut q = self.db.prepare("SELECT series, COUNT(*) FROM books WHERE series != '' GROUP BY series")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut v: Vec<(String, usize)> = rows.collect::<rusqlite::Result<_>>()?;
+        // сначала русские названия, потом латинские, потом цифры; кавычки и тире в начале не в счёт
+        v.sort_by_cached_key(|(s, _)| {
+            let s = norm(s.trim_start_matches(|c: char| !c.is_alphanumeric()));
+            let group = match s.chars().next() {
+                Some(c) if names::is_cyrillic(c) => 0,
+                Some(c) if c.is_alphabetic() => 1,
+                _ => 2,
+            };
+            (group, s)
+        });
+        Ok(v)
+    }
+
+    /// Разделы библиотеки и число книг в каждом.
+    pub fn sections(&self) -> Result<Vec<(String, usize)>> {
+        let mut q = self.db.prepare(
+            r"SELECT section, COUNT(*) FROM books WHERE section != ''
+              GROUP BY section ORDER BY section LIKE '\_%' ESCAPE '\', section COLLATE NOCASE",
+        )?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Буквы, с которых начинаются фамилии авторов раздела: русские, латинские, «#».
+    pub fn letters(&self, section: &str) -> Result<Vec<(String, usize)>> {
+        let mut q = self.db.prepare("SELECT letter(author), COUNT(*) FROM books WHERE section=?1 GROUP BY 1")?;
+        let rows = q.query_map([section], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut v: Vec<(String, usize)> = rows.collect::<rusqlite::Result<_>>()?;
+        v.sort_by_key(|(ch, _)| {
+            let group = match ch.as_str() {
+                "#" => 2,
+                c if ("А"..="Я").contains(&c) => 0,
+                _ => 1,
+            };
+            (group, ch.clone())
+        });
+        Ok(v)
+    }
+
+    /// Книги раздела, а если дана буква, то только авторов на неё. Возвращает (книги, всего).
+    pub fn by_section(&self, section: &str, letter: Option<&str>) -> Result<(Vec<Entry>, usize)> {
+        let filter = "section=?1 AND (?2 IS NULL OR letter(author)=?2)";
+        let sql = format!("SELECT COUNT(*) FROM books WHERE {filter}");
+        let total = self.db.query_row(&sql, params![section, letter], |r| r.get(0))?;
+        // сначала порядок, потом сами книги: так аннотации читаются только у показанных
+        let sql = format!(
+            "SELECT {FIELDS} FROM books WHERE id IN
+             (SELECT id FROM books WHERE {filter} ORDER BY {ORDER} LIMIT {SECTION_LIMIT}) ORDER BY {ORDER}"
+        );
+        Ok((self.list(&sql, params![section, letter])?, total))
+    }
+
+    pub fn fav_paths(&self) -> Result<HashSet<String>> {
+        let mut q = self.db.prepare("SELECT path FROM favorites")?;
+        let rows = q.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Отмечает книгу или снимает отметку. true — теперь она в «Избранном».
+    pub fn toggle_fav(&self, path: &str) -> Result<bool> {
+        if self.db.execute("DELETE FROM favorites WHERE path=?1", [path])? > 0 {
+            return Ok(false);
+        }
+        self.db.execute("INSERT INTO favorites(path, added) VALUES (?1, julianday('now'))", [path])?;
+        Ok(true)
+    }
+
+    /// «Избранное», последние отмеченные сверху.
+    pub fn favorites(&self) -> Result<Vec<Entry>> {
+        let fields = FIELDS.split(", ").map(|f| format!("b.{f}")).collect::<Vec<_>>().join(", ");
+        self.list(
+            &format!("SELECT {fields} FROM favorites f JOIN books b ON b.path = f.path ORDER BY f.added DESC"),
+            [],
+        )
+    }
+}
+
+fn insert(db: &Connection, e: &Entry) -> rusqlite::Result<()> {
+    delete(db, &e.path)?;
+    let key = norm(&[e.author.as_str(), &e.title, &e.series].join(" "));
+    db.prepare_cached(&format!(
+        "INSERT INTO books({FIELDS}, key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+    ))?
+    .execute(params![
+        e.path, e.mtime, e.size, e.author, e.title, e.series, e.num, e.year, e.annotation, e.section, e.pages, key
+    ])?;
+    db.prepare_cached("INSERT INTO books_fts(rowid, key) VALUES (?1, ?2)")?.execute(params![db.last_insert_rowid(), key])?;
+    Ok(())
+}
+
+fn delete(db: &Connection, path: &str) -> rusqlite::Result<()> {
+    let old: Option<(i64, String)> = db
+        .prepare_cached("SELECT id, key FROM books WHERE path=?1")?
+        .query_row([path], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    if let Some((id, key)) = old {
+        // поисковой таблице нужно назвать прежний текст, иначе она его не забудет
+        db.prepare_cached("INSERT INTO books_fts(books_fts, rowid, key) VALUES ('delete', ?1, ?2)")?
+            .execute(params![id, key])?;
+        db.prepare_cached("DELETE FROM books WHERE id=?1")?.execute([id])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_and_favorites() {
+        let dir = std::env::temp_dir().join(format!("sorter-test-{}", std::process::id()));
+        let folder = dir.join("Фантастика").join("А");
+        std::fs::create_dir_all(&folder).unwrap();
+        let book = |title: &str| {
+            let num = if title == "Другая" { 2 } else { 10 };
+            format!(
+                "<FictionBook><title-info><author><last-name>Ёлкин</last-name></author>\
+                 <book-title>{title}</book-title><sequence name=\"«Цикл»\" number=\"{num}\"/></title-info><body><p>текст</p></body></FictionBook>"
+            )
+        };
+        std::fs::write(folder.join("1.fb2"), book("Основание")).unwrap();
+        std::fs::write(folder.join("2.fb2"), book("Другая")).unwrap();
+        let mut ix = Index::open(&dir).unwrap();
+        let update = |ix: &mut Index| ix.update(&|_, _| {}, &|| false).unwrap();
+        assert_eq!(update(&mut ix).read, 2);
+        assert_eq!(update(&mut ix).read, 0); // второй раз читать нечего
+        let (found, total) = ix.search("ЕЛК осн").unwrap();
+        assert_eq!((total, found[0].title.as_str()), (1, "Основание"));
+        assert_eq!(ix.letters("Фантастика").unwrap(), [("Е".to_string(), 2)]);
+        assert!(ix.toggle_fav(&found[0].path).unwrap());
+
+        assert_eq!(ix.series().unwrap(), [("«Цикл»".to_string(), 2)]);
+        let mut f = Filter { series: Some("«Цикл»".into()), ..Default::default() };
+        let titles = |f: &Filter| ix.find(f).unwrap().0.into_iter().map(|b| b.title).collect::<Vec<_>>();
+        assert_eq!(titles(&f), ["Другая", "Основание"]); // по номерам
+        f.query = "осн".into();
+        assert_eq!(titles(&f), ["Основание"]);
+        f.section = Some("Проза".into());
+        assert_eq!(ix.find(&f).unwrap().1, 0);
+        assert_eq!(ix.find(&Filter::default()).unwrap().1, 0);
+
+        // книгу заменили: прежнее название забыто, отметка цела
+        std::fs::write(folder.join("1.fb2"), book("Новое имя")).unwrap();
+        std::fs::remove_file(folder.join("2.fb2")).unwrap();
+        let u = update(&mut ix);
+        assert_eq!((u.read, u.removed), (1, 1));
+        assert_eq!(ix.search("основание").unwrap().1, 0);
+        assert_eq!(ix.favorites().unwrap()[0].title, "Новое имя");
+        assert!(!ix.toggle_fav(&found[0].path).unwrap());
+        drop(ix);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

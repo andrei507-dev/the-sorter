@@ -1,0 +1,33 @@
+# Паспорт программы: имя, версия и список готовых библиотек.
+[package]
+name = "sorter"
+version = "1.0.0"
+edition = "2021"
+
+# Из одного кода получаются две программы: для командной строки и с окном.
+[lib]
+name = "fb2sorter"
+
+[[bin]]
+name = "sorter"
+path = "src/main.rs"
+
+[[bin]]
+name = "window"
+path = "src/window/main.rs"
+
+[dependencies]
+regex = "1"                 # поиск по образцу, как модуль re в Python
+encoding_rs = "0.8"         # старые кодировки: windows-1251 и другие
+zip = { version = "2", default-features = false, features = ["deflate"] } # архивы zip
+sha1 = "0.10"               # «отпечаток» файла: у одинаковых файлов он одинаковый
+rayon = "1"                 # делит работу между ядрами процессора
+unicode-normalization = "0.1" # «й» из двух знаков -> один знак
+chrono = { version = "0.4", default-features = false, features = ["clock"] } # дата в имени отчёта
+rusqlite = { version = "0.44", features = ["bundled", "functions", "fallible_uint"] } # база SQLite для индекса
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "clipboard"] } # окно (библиотека egui)
+egui_extras = "0.38.1"     # таблица для длинных списков
+rfd = { version = "0.18.0", default-features = false } # окна выбора файла и папки
+
+[build-dependencies]
+winresource = "0.1"         # значок в файле .exe

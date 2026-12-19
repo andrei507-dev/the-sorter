@@ -1,0 +1,194 @@
+//! Вопросы к индексу задаёт отдельный поток, чтобы окно не замирало.
+
+use eframe::egui;
+use fb2sorter::index::{Entry, Filter, Index, Result};
+use fb2sorter::source::long_path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+/// Что окно просит у потока.
+pub enum Ask {
+    /// update: сверить индекс с папкой.
+    Open { number: u64, library: PathBuf, update: bool },
+    Find(Filter),
+    Favorites,
+    Toggle(String),
+    Reload, // индекс обновился, списки нужно прочитать заново
+}
+
+pub enum Answer {
+    Lists { count: usize, size: Option<i64>, sections: Vec<(String, usize)>, series: Vec<(String, usize)>, favs: HashSet<String> },
+    Found { filter: Filter, books: Vec<Entry>, total: usize, letters: Vec<(String, usize)>, ms: u128 },
+    Favorites(Vec<Entry>),
+    Favs(HashSet<String>), // пути отмеченных книг
+    Updating(usize, usize),
+    Updated(std::result::Result<usize, String>),
+    Failed(String),
+}
+
+/// Ответ и номер библиотеки: ответы от прежней библиотеки окно пропускает.
+pub type Numbered = (u64, Answer);
+
+#[derive(Clone)]
+struct Out {
+    number: u64,
+    answer: Sender<Numbered>,
+    ctx: egui::Context,
+}
+
+impl Out {
+    fn send(&self, a: Answer) {
+        let _ = self.answer.send((self.number, a)); // окно уже закрыто — отвечать некому
+        self.ctx.request_repaint();
+    }
+}
+
+pub fn start(ctx: egui::Context) -> (Sender<Ask>, Receiver<Numbered>) {
+    let (ask, questions) = channel();
+    let (answer, answers) = channel();
+    std::thread::spawn(move || run(questions, Out { number: 0, answer, ctx }));
+    (ask, answers)
+}
+
+fn run(questions: Receiver<Ask>, mut out: Out) {
+    let mut index: Option<Index> = None;
+    let mut stop = Arc::new(AtomicBool::new(false));
+    while let Ok(first) = questions.recv() {
+        let mut batch = vec![first];
+        batch.extend(questions.try_iter());
+        // пока искали, набрали ещё: из нескольких поисков нужен только последний
+        let last = batch.iter().rposition(|a| matches!(a, Ask::Find(_)));
+        for (i, ask) in batch.into_iter().enumerate() {
+            if matches!(ask, Ask::Find(_)) && Some(i) != last {
+                continue;
+            }
+            let done = match ask {
+                Ask::Open { number, library, update } => {
+                    stop.store(true, Ordering::Relaxed); // прежнюю библиотеку больше не обновляем
+                    stop = Arc::new(AtomicBool::new(false));
+                    out.number = number;
+                    index = None;
+                    open(&library).and_then(|ix| {
+                        lists(&ix, &out)?;
+                        index = Some(ix);
+                        if update {
+                            refresh(library, stop.clone(), out.clone());
+                        }
+                        Ok(())
+                    })
+                }
+                other => match &index {
+                    Some(ix) => answer(ix, other, &out),
+                    None => Ok(()),
+                },
+            };
+            if let Err(e) = done {
+                out.send(Answer::Failed(e.to_string()));
+            }
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+}
+
+fn open(library: &Path) -> Result<Index> {
+    if !library.is_dir() {
+        return Err("папка библиотеки не найдена, укажите её на вкладке «Сортировка»".into());
+    }
+    Index::open(&long_path(library))
+}
+
+fn lists(ix: &Index, out: &Out) -> Result<()> {
+    out.send(Answer::Lists {
+        count: ix.count()?,
+        size: ix.total_size()?,
+        sections: ix.sections()?,
+        series: ix.series()?,
+        favs: ix.fav_paths()?,
+    });
+    Ok(())
+}
+
+fn answer(ix: &Index, ask: Ask, out: &Out) -> Result<()> {
+    match ask {
+        Ask::Open { .. } => {}
+        Ask::Reload => lists(ix, out)?,
+        Ask::Favorites => out.send(Answer::Favorites(ix.favorites()?)),
+        Ask::Toggle(path) => {
+            ix.toggle_fav(&path)?;
+            out.send(Answer::Favs(ix.fav_paths()?));
+        }
+        Ask::Find(filter) => {
+            let started = std::time::Instant::now();
+            let (books, total) = ix.find(&filter)?;
+            let letters = match &filter.section {
+                Some(s) => ix.letters(s)?,
+                None => Vec::new(),
+            };
+            out.send(Answer::Found { filter, books, total, letters, ms: started.elapsed().as_millis() });
+        }
+    }
+    Ok(())
+}
+
+/// Сверяет индекс с папкой в своём потоке и своём соединении: искать в это время можно.
+fn refresh(library: PathBuf, stop: Arc<AtomicBool>, out: Out) {
+    out.send(Answer::Updating(0, 0));
+    std::thread::spawn(move || {
+        let work = || -> Result<usize> {
+            let mut ix = Index::open(&long_path(&library))?;
+            ix.update(&|done, total| out.send(Answer::Updating(done, total)), &|| stop.load(Ordering::Relaxed))?;
+            ix.count()
+        };
+        out.send(Answer::Updated(work().map_err(|e| e.to_string())));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn wait<T>(answers: &Receiver<Numbered>, pick: impl Fn(Answer) -> Option<T>) -> T {
+        loop {
+            let (_, a) = answers.recv_timeout(Duration::from_secs(20)).expect("нет ответа");
+            if let Answer::Failed(e) = &a {
+                panic!("{e}");
+            }
+            if let Some(x) = pick(a) {
+                return x;
+            }
+        }
+    }
+
+    #[test]
+    fn search_and_favorites() {
+        let dir = std::env::temp_dir().join(format!("fb2sorter-window-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Проза")).unwrap();
+        let book = "<FictionBook><description><title-info><author><last-name>Лем</last-name></author>\
+                    <book-title>Солярис</book-title></title-info></description><body><p>а</p></body></FictionBook>";
+        std::fs::write(dir.join("Проза/Солярис.fb2"), book).unwrap();
+
+        let (ask, answers) = start(egui::Context::default());
+        ask.send(Ask::Open { number: 1, library: dir.clone(), update: true }).unwrap();
+        let n = wait(&answers, |a| if let Answer::Updated(n) = a { Some(n) } else { None });
+        assert_eq!(n, Ok(1));
+        ask.send(Ask::Find(Filter { query: "солярис".into(), ..Default::default() })).unwrap();
+        let books = wait(&answers, |a| if let Answer::Found { books, .. } = a { Some(books) } else { None });
+        assert_eq!(books.len(), 1);
+        let favs = |a| if let Answer::Favs(f) = a { Some(f.len()) } else { None };
+        ask.send(Ask::Toggle(books[0].path.clone())).unwrap();
+        assert_eq!(wait(&answers, favs), 1);
+
+        ask.send(Ask::Favorites).unwrap();
+        let list = wait(&answers, |a| if let Answer::Favorites(b) = a { Some(b) } else { None });
+        assert_eq!(list[0].title, "Солярис");
+        ask.send(Ask::Toggle(books[0].path.clone())).unwrap();
+        assert_eq!(wait(&answers, favs), 0);
+
+        drop(ask);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

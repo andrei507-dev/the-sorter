@@ -1,0 +1,12 @@
+//! Общая часть: ею пользуются и командная строка (main.rs), и окно (window.rs).
+
+pub mod entities;
+pub mod fb2;
+pub mod genres;
+pub mod index;
+pub mod names;
+pub mod report;
+pub mod report_parts;
+pub mod sorting;
+pub mod source;
+pub mod text;

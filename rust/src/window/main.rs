@@ -1,0 +1,467 @@
+// Окно Сортировщика на Rust: вкладки «Сортировка», «Поиск», «Избранное».
+#![windows_subsystem = "windows"] // без чёрного окна консоли
+
+mod colors;
+mod help;
+mod list;
+mod look;
+mod place;
+mod search;
+mod settings;
+mod shot;
+mod sort_tab;
+mod worker;
+
+use eframe::egui::{self, Align, Panel};
+use fb2sorter::index::Filter;
+use colors::Colors;
+use help::Help;
+use list::{Action, BookList};
+use look::{Look, LOOKS};
+use search::Search;
+use settings::Settings;
+use sort_tab::SortTab;
+use std::collections::HashSet;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
+use worker::{Answer, Ask, Numbered};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Sort,
+    Search,
+    Favorites,
+}
+
+struct Window {
+    look: Look,
+    set: Settings,
+    tab: Tab,
+    ask: Sender<Ask>,
+    answers: Receiver<Numbered>,
+    number: u64,     // номер открытой библиотеки
+    opened: PathBuf, // какая библиотека открыта
+    sort: SortTab,
+    search: Search,
+    fav_list: BookList,
+    favs: HashSet<String>,
+    indexing: Option<(usize, usize)>,
+    index_note: Option<(String, Instant)>, // сообщение об индексе, видно 10 секунд
+    disk: Option<(PathBuf, Instant, String)>,
+    ask_quit: bool,
+    quitting: Option<Instant>, // ждём, пока остановится сортировка
+    shot: Option<shot::Shot>,
+    help: Help,
+    colors: Option<Colors>,
+    place: place::Place,
+    wheel: f32, // сколько накрутили колёсиком с Ctrl
+}
+
+impl Window {
+    fn new(ctx: &egui::Context, set: Settings) -> Self {
+        look::load_fonts(ctx);
+        ctx.options_mut(|o| o.zoom_with_keyboard = false); // Ctrl и плюс меняют только шрифт
+        let look = set.get("look").and_then(look::by_key).unwrap_or(Look::ClaudeDark);
+        look.apply(ctx, &set);
+        let (ask, answers) = worker::start(ctx.clone());
+        let mut search = Search::new();
+        search.side_open = set.get("side_panel") != Some("0");
+        Window {
+            look,
+            tab: match set.get("open_tab") {
+                Some("sort") => Tab::Sort,
+                Some("favorites") => Tab::Favorites,
+                _ => Tab::Search,
+            },
+            ask,
+            answers,
+            number: 0,
+            opened: PathBuf::new(),
+            sort: SortTab::new(&set),
+            search,
+            fav_list: BookList::new("favorites"),
+            favs: HashSet::new(),
+            indexing: None,
+            index_note: None,
+            disk: None,
+            ask_quit: false,
+            quitting: None,
+            shot: None,
+            help: Help::default(),
+            colors: None,
+            place: Default::default(),
+            wheel: 1.0,
+            set,
+        }
+    }
+
+    fn send(&self, ask: Ask) {
+        let _ = self.ask.send(ask);
+    }
+
+    /// Открывает библиотеку и сверяет её индекс с папкой.
+    fn open_library(&mut self, library: PathBuf) {
+        self.number += 1;
+        self.indexing = None;
+        self.search.list.show(Vec::new());
+        self.search.list.status = "Открываю индекс…".into();
+        self.fav_list.show(Vec::new());
+        self.fav_list.status.clear();
+        self.favs.clear();
+        self.set.save(&[("library", library.display().to_string())]);
+        // во время сортировки индекс обновляет она сама
+        let update = !self.sort.running();
+        if update && library.is_dir() {
+            self.indexing = Some((0, 0)); // сразу: сортировка не должна начаться одновременно
+        }
+        self.opened = library.clone();
+        self.send(Ask::Open { number: self.number, library, update });
+    }
+
+    fn receive(&mut self) {
+        while let Ok((number, a)) = self.answers.try_recv() {
+            if number != self.number {
+                continue; // это ещё про прежнюю библиотеку
+            }
+            match a {
+                Answer::Lists { count, size, sections, series, favs } => {
+                    let size = size.map_or(String::new(), |s| format!(", {}", gb(s)));
+                    self.search.list.status = format!("В библиотеке книг: {count}{size}, серий: {}", series.len());
+                    self.search.set_lists(sections, series);
+                    self.favs = favs;
+                    if self.search.filter != Filter::default() {
+                        self.send(Ask::Find(self.search.filter.clone()));
+                    }
+                    self.send(Ask::Favorites);
+                }
+                Answer::Found { filter, books, total, letters, ms } => {
+                    let cleared = filter == Filter::default();
+                    self.search.found(filter, books, total, letters, ms);
+                    if cleared {
+                        self.search.list.status = "Начните вводить запрос или выберите жанр или серию.".into();
+                    }
+                }
+                Answer::Favorites(books) => {
+                    self.fav_list.status = match books.len() {
+                        0 => "В избранном пока пусто. Отметить книгу можно на вкладке «Поиск»: кнопкой «☆ В избранное», \
+                              правой кнопкой мыши или клавишей Insert."
+                            .into(),
+                        n => format!("В избранном книг: {n}"),
+                    };
+                    self.fav_list.show(books);
+                }
+                Answer::Favs(favs) => self.favs = favs,
+                Answer::Updating(done, total) => self.indexing = Some((done, total)),
+                Answer::Updated(result) => {
+                    self.indexing = None;
+                    let note = match result {
+                        Ok(n) => format!("Индекс готов, книг: {n}"),
+                        Err(e) => format!("Ошибка индекса: {e}"),
+                    };
+                    self.index_note = Some((note, Instant::now()));
+                    self.send(Ask::Reload);
+                }
+                Answer::Failed(e) => {
+                    self.indexing = None;
+                    self.search.list.status = format!("Ошибка: {e}");
+                    self.fav_list.status = self.search.list.status.clone();
+                }
+            }
+        }
+    }
+
+    fn act(&self, action: Action, book: Option<&str>) {
+        let Some(book) = book else { return };
+        let path = self.opened.join(book);
+        match action {
+            Action::Open => open_path(&path),
+            Action::ShowInFolder => explorer(format!("/select,\"{}\"", settings::plain(&path))),
+            Action::ToggleFav => self.send(Ask::Toggle(book.to_string())),
+        }
+    }
+
+    // ------------------------------------------------------------ части окна
+
+    fn set_look(&mut self, ctx: &egui::Context, look: Look) {
+        self.look = look;
+        look.apply(ctx, &self.set);
+        if let Some(l) = LOOKS.iter().find(|l| l.0 == look) {
+            self.set.save(&[("look", l.1.into())]);
+        }
+    }
+
+    /// step — на сколько точек крупнее обычного.
+    fn set_font(&mut self, ctx: &egui::Context, step: i32) {
+        self.set.save(&[("font_step", step.clamp(-6, 20).to_string())]);
+        self.look.apply(ctx, &self.set);
+    }
+
+    /// Ctrl с плюсом, минусом, нулём или колёсиком меняют шрифт, F1 открывает справку.
+    fn hot_keys(&mut self, ctx: &egui::Context) {
+        use egui::Key;
+        self.wheel *= ctx.input(|i| i.zoom_delta());
+        let wheel = (self.wheel > 1.1) as i32 - (self.wheel < 0.9) as i32;
+        if wheel != 0 {
+            self.wheel = 1.0;
+        }
+        let (keys, zero, help) = ctx.input(|i| {
+            let on = |k| i.modifiers.command && i.key_pressed(k);
+            let plus = on(Key::Plus) || on(Key::Equals);
+            (plus as i32 - on(Key::Minus) as i32, on(Key::Num0), i.key_pressed(Key::F1))
+        });
+        if zero {
+            self.set_font(ctx, 0);
+        } else if keys + wheel != 0 {
+            self.set_font(ctx, look::font_step(&self.set) + keys + wheel);
+        }
+        if help {
+            self.show_help(ctx);
+        }
+    }
+
+    fn show_help(&mut self, ctx: &egui::Context) {
+        let topic = match self.tab {
+            Tab::Sort => "Сортировка",
+            Tab::Search => "Поиск",
+            Tab::Favorites => "Избранное",
+        };
+        self.help.show_topic(ctx, topic);
+    }
+
+    fn view_menu(&mut self, ui: &mut egui::Ui) {
+        for (l, _, name) in LOOKS {
+            if ui.selectable_label(self.look == l, name).clicked() {
+                self.set_look(ui.ctx(), l);
+                ui.close();
+            }
+        }
+        if ui.button("Свои цвета…").clicked() {
+            self.colors = Some(Colors::new(&self.set));
+            ui.close();
+        }
+        ui.separator();
+        // меню не закрывается, чтобы нажать несколько раз подряд
+        let now = look::font_step(&self.set);
+        for (name, key, step) in [("Крупнее шрифт", "Ctrl +", now + 1), ("Мельче шрифт", "Ctrl −", now - 1), ("Обычный размер", "Ctrl 0", 0)] {
+            if ui.add(egui::Button::new(name).shortcut_text(key)).clicked() {
+                self.set_font(ui.ctx(), step);
+            }
+        }
+    }
+
+    fn tabs(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (tab, name) in [(Tab::Sort, "Сортировка"), (Tab::Search, "Поиск"), (Tab::Favorites, "★ Избранное")] {
+                if ui.selectable_label(self.tab == tab, name).clicked() && self.tab != tab {
+                    self.tab = tab;
+                    self.search.focus = tab == Tab::Search;
+                    if tab == Tab::Favorites {
+                        self.send(Ask::Favorites);
+                    }
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Справка").clicked() {
+                    self.show_help(ui.ctx());
+                }
+                let menu = egui::containers::menu::MenuButton::new("Вид");
+                let stay = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                menu.config(stay).ui(ui, |ui| self.view_menu(ui));
+            });
+        });
+        ui.add_space(4.0);
+    }
+
+    /// Самый низ окна: место на диске и ход индексации, видно на любой вкладке.
+    fn foot(&mut self, ui: &mut egui::Ui) {
+        let library = self.sort.library_path();
+        let old = |d: &(PathBuf, Instant, String)| d.0 != library || d.1.elapsed() > Duration::from_secs(30);
+        if self.disk.as_ref().is_none_or(old) {
+            let text = match sort_tab::disk_space(&library) {
+                Some((drive, free, total)) => {
+                    format!("Библиотека на диске {drive}  свободно {} из {}", gb(free as i64), gb(total as i64))
+                }
+                None => "Свободное место: не удалось узнать".into(),
+            };
+            self.disk = Some((library, Instant::now(), text));
+        }
+        if self.index_note.as_ref().is_some_and(|n| n.1.elapsed() > Duration::from_secs(10)) {
+            self.index_note = None;
+        }
+        let mut renew = false;
+        ui.horizontal(|ui| {
+            ui.label(self.disk.as_ref().map_or("", |d| &d.2));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| match (self.indexing, &self.index_note) {
+                (Some((done, total)), _) if total > 0 => {
+                    self.look.bar(ui, done as f32 / total as f32, Some(140.0));
+                    ui.label(format!("Обновляю индекс для поиска: {done} из {total}"));
+                }
+                (Some(_), _) => {
+                    ui.spinner();
+                    ui.label("Проверяю библиотеку…");
+                }
+                (None, Some((note, _))) => {
+                    ui.label(note);
+                    ui.ctx().request_repaint_after(Duration::from_secs(1));
+                }
+                _ if self.sort.running() || !self.opened.is_dir() => {}
+                _ => {
+                    let button = ui.small_button("Обновить индекс");
+                    renew = button.on_hover_text("Нужно, если вы сами добавили или убрали книги в папке библиотеки").clicked();
+                }
+            });
+        });
+        if renew {
+            self.open_library(self.opened.clone());
+        }
+    }
+
+    fn search_tab(&mut self, ui: &mut egui::Ui) {
+        let mut action = self.search.list.buttons(ui, self.look, &self.favs);
+        let mut changed = self.search.side_panel(ui, self.look);
+        self.search.list.annotation(ui, self.look);
+        egui::CentralPanel::default().show(ui, |ui| {
+            changed |= self.search.top(ui, self.look);
+            ui.add_space(4.0);
+            action = self.search.list.table(ui, self.look, &self.favs).or(action);
+        });
+        if changed {
+            self.send(Ask::Find(self.search.filter.clone()));
+        }
+        if let Some(a) = action {
+            self.act(a, self.search.list.current().map(|b| b.path.as_str()));
+        }
+    }
+
+    fn favorites_tab(&mut self, ui: &mut egui::Ui) {
+        let mut action = self.fav_list.buttons(ui, self.look, &self.favs);
+        self.fav_list.annotation(ui, self.look);
+        egui::CentralPanel::default().show(ui, |ui| {
+            action = self.fav_list.table(ui, self.look, &self.favs).or(action);
+        });
+        if let Some(a) = action {
+            self.act(a, self.fav_list.current().map(|b| b.path.as_str()));
+        }
+    }
+
+    /// Закрытие окна: если книги ещё раскладываются, сначала спросить и дождаться остановки.
+    fn closing(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.sort.running() && self.quitting.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ask_quit = true;
+        }
+        if self.ask_quit {
+            let text = "Сортировка ещё идёт. Остановить и выйти?";
+            match sort_tab::modal(ctx, self.look, "Сортировщик", text, "Остановить и выйти", Some("Продолжить")) {
+                Some(true) => {
+                    self.ask_quit = false;
+                    self.sort.stop();
+                    self.quitting = Some(Instant::now());
+                }
+                Some(false) => self.ask_quit = false,
+                None => {}
+            }
+        }
+        // книга, которую кладут прямо сейчас, успевает лечь целиком
+        if self.quitting.is_some_and(|t| !self.sort.running() || t.elapsed() > Duration::from_secs(15)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
+impl eframe::App for Window {
+    /// Запоминает место окна и открытую вкладку.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.shot.is_some() {
+            return; // окно открывала проверка
+        }
+        let tab = match self.tab {
+            Tab::Sort => "sort",
+            Tab::Search => "search",
+            Tab::Favorites => "favorites",
+        };
+        self.set.save(&[("open_tab", tab.into()), ("side_panel", (self.search.side_open as u8).to_string())]);
+        self.place.save(&mut self.set);
+    }
+
+    /// Фон под панелями: при масштабе экрана 125% между ними бывает щель в одну точку.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.receive();
+        let ctx = ui.ctx().clone();
+        self.place.watch(&ctx);
+        self.hot_keys(&ctx);
+        if let Some(library) = self.sort.tick(&ctx, self.indexing.is_some()) {
+            self.disk = None;
+            self.open_library(library); // новые книги сразу видны в поиске
+        }
+        if self.tab != Tab::Sort && self.opened != self.sort.library_path() {
+            self.open_library(self.sort.library_path());
+        }
+        Panel::top("tabs").show(ui, |ui| self.tabs(ui));
+        Panel::bottom("foot").show(ui, |ui| self.foot(ui));
+        match self.tab {
+            Tab::Sort => {
+                egui::CentralPanel::default().show(ui, |ui| self.sort.ui(ui, self.look, &mut self.set));
+            }
+            Tab::Search => self.search_tab(ui),
+            Tab::Favorites => self.favorites_tab(ui),
+        }
+        self.sort.dialogs(&ctx, self.look, &mut self.set);
+        if let Some(answer) = self.colors.as_mut().and_then(|c| c.ui(&ctx, self.look)) {
+            if let (Some(c), true) = (self.colors.take(), answer) {
+                c.save(&mut self.set);
+                self.set_look(&ctx, Look::Usual);
+            }
+        }
+        self.help.ui(&ctx, self.look);
+        self.closing(&ctx);
+        self.take_shot(&ctx);
+    }
+}
+
+/// Байты в «12,3 ГБ» / «850 МБ».
+fn gb(n: i64) -> String {
+    let n = n as f64 / 1048576.0;
+    if n >= 1024.0 {
+        return format!("{:.1} ГБ", n / 1024.0).replace('.', ",");
+    }
+    format!("{n:.0} МБ")
+}
+
+fn explorer(arg: String) {
+    let _ = Command::new("explorer").raw_arg(arg).spawn();
+}
+
+/// Открывает книгу, отчёт или папку той программой, которую выбрали в Windows.
+fn open_path(path: &Path) {
+    explorer(format!("\"{}\"", settings::plain(path)));
+}
+
+/// Значок окна: самая большая картинка из icon.ico.
+fn icon() -> egui::IconData {
+    let ico = include_bytes!("../../../icon.ico");
+    let start = ico.windows(4).rposition(|w| w == b"\x89PNG").unwrap_or(0);
+    eframe::icon_data::from_png_bytes(&ico[start..]).unwrap_or_default()
+}
+
+fn main() -> eframe::Result {
+    let set = Settings::load();
+    let options = eframe::NativeOptions { viewport: place::restore(&set).with_icon(icon()), ..Default::default() };
+    eframe::run_native(
+        "Сортировщик fb2",
+        options,
+        Box::new(|cc| {
+            let mut w = Window::new(&cc.egui_ctx, set);
+            w.prepare_shot(&cc.egui_ctx);
+            Ok(Box::new(w))
+        }),
+    )
+}

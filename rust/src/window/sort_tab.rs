@@ -1,0 +1,650 @@
+//! Вкладка «Сортировка»: откуда брать книги, куда класть, ход работы и журнал.
+
+use crate::look::Look;
+use crate::search::text_field;
+use crate::settings::{self, Settings};
+use crate::{gb, open_path};
+use eframe::egui::{self, Align, Label, RichText, ScrollArea};
+use fb2sorter::sorting::{self, Options, Stats};
+use fb2sorter::source::{long_path, Source};
+use fb2sorter::{names, text};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Сообщения рабочего потока.
+enum Msg {
+    Seen { folders: usize, books: usize, size: u64 },
+    Scanned(Option<Source>), // None — остановили во время просмотра
+    Indexing(usize, usize),
+    Progress { done: usize, bytes: u64, name: String },
+    Done(Box<Stats>, Option<PathBuf>),
+    Failed(String),
+}
+
+enum Phase {
+    Scan,
+    AskSpace(Source),  // ждём ответа про место на диске
+    WaitIndex(Source), // «Поиск» обновляет индекс, двум обновлениям сразу нельзя
+    Sort,
+}
+
+struct Job {
+    source: PathBuf,
+    library: PathBuf,
+    dry: bool,
+    min_pages: usize,
+    sections: Option<HashSet<String>>,
+    phase: Phase,
+    messages: Receiver<Msg>,
+    stop: Arc<AtomicBool>,
+    stopping: bool,
+    started: Instant,
+    total: usize,
+    need: u64,
+}
+
+/// Вопросы и сообщения поверх окна.
+enum Dialog {
+    Info { title: String, text: String },
+    CreateLibrary,
+    LowSpace(String),
+    Sections(HashSet<String>),
+}
+
+pub struct SortTab {
+    pub source: String,
+    pub library: String,
+    pub dry: bool,
+    min_pages: usize,
+    sections: Option<HashSet<String>>, // None — все
+    status: String,
+    log: String,
+    report: Option<PathBuf>,
+    fraction: Option<f32>, // None — неизвестно, сколько всего работы
+    job: Option<Job>,
+    dialog: Option<Dialog>,
+}
+
+impl SortTab {
+    pub fn new(set: &Settings) -> Self {
+        let sections = set.get("sections").filter(|s| *s != "*");
+        SortTab {
+            source: set.get("source").unwrap_or_default().to_string(),
+            library: set.get("library").unwrap_or_default().to_string(),
+            dry: false,
+            min_pages: set.get("min_pages").and_then(|s| s.parse().ok()).unwrap_or(text::SMALL_PAGES),
+            sections: sections.map(|s| s.split('|').map(String::from).collect()),
+            status: "Выберите, откуда брать книги и где библиотека.".into(),
+            log: String::new(),
+            report: None,
+            fraction: Some(0.0),
+            job: None,
+            dialog: None,
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        self.job.is_some()
+    }
+
+    pub fn library_path(&self) -> PathBuf {
+        PathBuf::from(self.library.trim())
+    }
+
+    /// Останавливает после текущей книги.
+    pub fn stop(&mut self) {
+        if let Some(job) = &mut self.job {
+            job.stopping = true;
+            job.stop.store(true, Ordering::Relaxed);
+            self.status = "Останавливаю после текущей книги…".into();
+        }
+    }
+
+    fn info(&mut self, title: &str, text: impl Into<String>) {
+        self.dialog = Some(Dialog::Info { title: title.into(), text: text.into() });
+    }
+
+    fn write(&mut self, text: &str) {
+        self.log.push_str(text);
+        self.log.push('\n');
+    }
+
+    // ------------------------------------------------------------ вид вкладки
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, look: Look, set: &mut Settings) {
+        let free = !self.running();
+        egui::Grid::new("paths").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+            ui.label("Откуда брать книги:");
+            let mut picked = None;
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(free, egui::Button::new("Папка…")).clicked() {
+                    picked = dialog_at(&self.source).set_title("Папка с книгами и архивами").pick_folder();
+                }
+                if ui.add_enabled(free, egui::Button::new("Файл…")).clicked() {
+                    let d = dialog_at(&self.source).set_title("Архив или книга");
+                    picked = d.add_filter("Книги и архивы", &["zip", "fb2"]).add_filter("Все файлы", &["*"]).pick_file();
+                }
+                text_field(ui, &mut self.source, free);
+            });
+            if let Some(p) = picked.take() {
+                self.source = p.display().to_string();
+            }
+            ui.end_row();
+
+            ui.label("Где библиотека:");
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(free, egui::Button::new("Папка…")).clicked() {
+                    let title = "Папка библиотеки (можно создать новую)";
+                    picked = dialog_at(&self.library).set_title(title).pick_folder();
+                }
+                text_field(ui, &mut self.library, free);
+            });
+            if let Some(p) = picked {
+                self.library = p.display().to_string();
+            }
+            ui.end_row();
+        });
+
+        ui.add_space(4.0);
+        ui.add_enabled(free, egui::Checkbox::new(&mut self.dry, "Пробный прогон: создать отчёт, книги не копировать"));
+        ui.horizontal(|ui| {
+            ui.label("Не брать книги короче");
+            ui.add_enabled(free, egui::DragValue::new(&mut self.min_pages).range(0..=100));
+            ui.label("стр. (0 — брать все), мусор не берётся всегда");
+        });
+        ui.horizontal(|ui| {
+            ui.label("Какие жанры брать:");
+            ui.label(RichText::new(self.sections_text()).strong());
+            if ui.add_enabled(free, egui::Button::new("Выбрать…")).clicked() {
+                let all = || names::all_sections().into_iter().map(String::from).collect();
+                self.dialog = Some(Dialog::Sections(self.sections.clone().unwrap_or_else(all)));
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(free, look.main_button("Сортировать")).clicked() {
+                self.start(ui.ctx(), set, false);
+            }
+            let stopping = self.job.as_ref().is_some_and(|j| j.stopping);
+            if ui.add_enabled(!free && !stopping, egui::Button::new("Остановить")).clicked() {
+                self.stop();
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(self.report.is_some(), egui::Button::new("Открыть отчёт")).clicked() {
+                    self.report.iter().for_each(|p| open_path(p));
+                }
+                if ui.button("Открыть библиотеку").clicked() {
+                    match self.library_path() {
+                        p if p.is_dir() => open_path(&p),
+                        _ => self.info("Сортировщик", "Такой папки пока нет."),
+                    }
+                }
+            });
+        });
+        ui.add_space(4.0);
+        look.bar(ui, self.fraction.unwrap_or(0.0), None);
+        ui.horizontal(|ui| {
+            if self.fraction.is_none() {
+                ui.spinner();
+            }
+            ui.add(Label::new(&self.status).truncate());
+        });
+        ui.add_space(4.0);
+        look.card(ui).inner_margin(8.0).show(ui, |ui| {
+            ScrollArea::vertical().id_salt("log").auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+                let log = ui.add(Label::new(&self.log).selectable(true).wrap());
+                log.context_menu(|ui| {
+                    if ui.button("Скопировать весь журнал").clicked() {
+                        ui.ctx().copy_text(self.log.clone());
+                        ui.close();
+                    }
+                });
+            });
+        });
+    }
+
+    fn sections_text(&self) -> String {
+        let Some(chosen) = &self.sections else { return "все".into() };
+        let names: Vec<_> = names::all_sections().into_iter().filter(|n| chosen.contains(*n)).collect();
+        let more = if names.len() > 3 { format!(" и ещё {}", names.len() - 3) } else { String::new() };
+        names[..names.len().min(3)].join(", ") + &more
+    }
+
+    /// Вопрос или сообщение поверх окна.
+    pub fn dialogs(&mut self, ctx: &egui::Context, look: Look, set: &mut Settings) {
+        let Some(mut dialog) = self.dialog.take() else { return };
+        let answer = match &mut dialog {
+            Dialog::Info { title, text } => modal(ctx, look, title, text, "Понятно", None),
+            Dialog::CreateLibrary => {
+                let text = format!("Папки нет. Создать библиотеку здесь?\n{}", self.library.trim());
+                modal(ctx, look, "Сортировщик", &text, "Создать", Some("Отмена"))
+            }
+            Dialog::LowSpace(text) => modal(ctx, look, "Сортировщик", text, "Всё равно начать", Some("Отмена")),
+            Dialog::Sections(chosen) => sections_dialog(ctx, look, chosen),
+        };
+        match (dialog, answer) {
+            (d, None) => self.dialog = Some(d), // ещё не ответили
+            (Dialog::CreateLibrary, Some(true)) => self.start(ctx, set, true),
+            (Dialog::LowSpace(_), Some(yes)) => self.space_answer(yes),
+            (Dialog::Sections(chosen), Some(true)) => {
+                let all = names::all_sections().iter().all(|n| chosen.contains(*n));
+                let mut v: Vec<_> = chosen.iter().cloned().collect();
+                v.sort();
+                set.save(&[("sections", if all { "*".into() } else { v.join("|") })]);
+                self.sections = (!all).then_some(chosen);
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ работа
+
+    /// create — создать библиотеку уже разрешили.
+    pub fn start(&mut self, ctx: &egui::Context, set: &mut Settings, create: bool) {
+        if self.running() {
+            return;
+        }
+        let (source, library) = (PathBuf::from(self.source.trim()), self.library_path());
+        if self.source.trim().is_empty() || !source.exists() {
+            return self.info("Сортировщик", format!("Источник не найден:\n{}", source.display()));
+        }
+        if self.library.trim().is_empty() {
+            return self.info("Сортировщик", "Укажите папку библиотеки.");
+        }
+        let lower = |p: &Path| PathBuf::from(long_path(p).to_string_lossy().to_lowercase());
+        if lower(&library).starts_with(lower(&source)) {
+            return self.info("Сортировщик", "Библиотека не может лежать внутри папки с источником.");
+        }
+        if !library.is_dir() && !create {
+            self.dialog = Some(Dialog::CreateLibrary);
+            return;
+        }
+        set.save(&[
+            ("source", source.display().to_string()),
+            ("library", library.display().to_string()),
+            ("min_pages", self.min_pages.to_string()),
+        ]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let messages = {
+            let (source, stop) = (source.clone(), stop.clone());
+            in_thread(ctx, move |send| {
+                let mut s = Source::new(&source);
+                let seen = |s: &Source| {
+                    let _ = send.send(Msg::Seen { folders: s.folders, books: s.books, size: s.size });
+                };
+                match s.scan(&seen, &|| stop.load(Ordering::Relaxed)) {
+                    Ok(done) => Msg::Scanned(done.then_some(s)),
+                    Err(e) => Msg::Failed(e.to_string()),
+                }
+            })
+        };
+        self.job = Some(Job {
+            source,
+            library,
+            dry: self.dry,
+            min_pages: self.min_pages,
+            sections: self.sections.clone(),
+            phase: Phase::Scan,
+            messages,
+            stop,
+            stopping: false,
+            started: Instant::now(),
+            total: 0,
+            need: 1,
+        });
+        self.fraction = None;
+        self.status = "Просматриваю источник…".into();
+    }
+
+    /// Читает сообщения рабочего потока. indexing — «Поиск» сейчас обновляет индекс.
+    /// Отвечает библиотекой, в которой появились новые книги.
+    pub fn tick(&mut self, ctx: &egui::Context, indexing: bool) -> Option<PathBuf> {
+        self.job.as_ref()?;
+        ctx.request_repaint_after(Duration::from_millis(100));
+        let mut last = None;
+        while let Some(job) = &mut self.job {
+            match job.messages.try_recv() {
+                Ok(Msg::Progress { done, bytes, name }) => last = Some((done, bytes, name)),
+                Ok(Msg::Seen { folders, books, size }) => {
+                    let sec = job.started.elapsed().as_secs();
+                    if !job.stopping {
+                        self.status = format!(
+                            "Просматриваю источник: папок {folders}, найдено книг {books} ({}), прошло {}:{:02}",
+                            gb(size as i64), sec / 60, sec % 60
+                        );
+                    }
+                }
+                Ok(Msg::Scanned(source)) => self.scanned(source),
+                Ok(Msg::Indexing(done, total)) => {
+                    job.started = Instant::now(); // время сортировки считаем после проверки
+                    if !job.stopping {
+                        let n = if total > 0 { format!(" {done} из {total} новых") } else { String::new() };
+                        self.status = format!("Проверяю, какие книги уже есть в библиотеке…{n}");
+                    }
+                }
+                Ok(Msg::Done(stats, report)) => return self.finish(*stats, report),
+                Ok(Msg::Failed(e)) => {
+                    self.failed(e);
+                    return None;
+                }
+                Err(TryRecvError::Empty) => break,
+                // пока ждём ответа или индекса, потока нет, и это не ошибка
+                Err(TryRecvError::Disconnected) if matches!(job.phase, Phase::AskSpace(_) | Phase::WaitIndex(_)) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.failed("Работа неожиданно прервалась.".into());
+                    return None;
+                }
+            }
+        }
+        if let (Some(job), Some((done, bytes, name))) = (&self.job, last) {
+            self.fraction = Some(done as f32 / job.total.max(1) as f32);
+            if job.stopping {
+                // не затираем «Останавливаю…»
+            } else if name.is_empty() {
+                self.status = "Книги разложены, обновляю списки серий…".into();
+            } else {
+                let left = eta(job.started.elapsed().as_secs_f64(), bytes, job.need);
+                self.status = format!("{done} из {}{left} · {}", job.total, names::file_name(&name));
+            }
+        }
+        self.sort_when_ready(ctx, indexing);
+        None
+    }
+
+    fn failed(&mut self, e: String) {
+        self.job = None;
+        self.fraction = Some(0.0);
+        self.status = "Ошибка.".into();
+        self.write(&format!("Ошибка: {e}"));
+        self.info("Сортировщик", e);
+    }
+
+    fn cancel(&mut self, status: &str) {
+        self.job = None;
+        self.fraction = Some(0.0);
+        self.status = status.into();
+    }
+
+    /// Источник просмотрен: проверяем, есть ли книги и хватит ли места.
+    fn scanned(&mut self, source: Option<Source>) {
+        let Some(source) = source else {
+            return self.cancel("Остановлено во время просмотра источника. Книги не копировались.");
+        };
+        if source.books == 0 {
+            self.cancel("Книг не найдено.");
+            let mut text = "В источнике не нашлось книг fb2 или fb2.zip.".to_string();
+            if !source.errors.is_empty() {
+                text += &format!("\n\nНе удалось прочитать папок: {}, список в журнале.", source.errors.len());
+                self.write(&format!("Не удалось прочитать:\n{}\n", first(&source.errors)));
+            }
+            return self.info("Сортировщик", text);
+        }
+        let Some(job) = &mut self.job else { return };
+        (job.total, job.need) = (source.books, source.size.max(1));
+        let free = disk_space(&job.library).map(|(_, free, _)| free);
+        match free {
+            Some(free) if !job.dry && source.size as f64 * 1.05 > free as f64 => {
+                let text = format!(
+                    "Места может не хватить.\nКниги займут до {}, а свободно {}.",
+                    gb(source.size as i64), gb(free as i64)
+                );
+                job.phase = Phase::AskSpace(source);
+                self.dialog = Some(Dialog::LowSpace(text));
+            }
+            _ => job.phase = Phase::WaitIndex(source),
+        }
+    }
+
+    fn space_answer(&mut self, yes: bool) {
+        if !yes {
+            return self.cancel("Отменено: мало места на диске.");
+        }
+        if let Some(job) = &mut self.job {
+            if let Phase::AskSpace(source) = std::mem::replace(&mut job.phase, Phase::Scan) {
+                job.phase = Phase::WaitIndex(source);
+            }
+        }
+    }
+
+    fn sort_when_ready(&mut self, ctx: &egui::Context, indexing: bool) {
+        let Some(job) = &mut self.job else { return };
+        if !matches!(job.phase, Phase::AskSpace(_) | Phase::WaitIndex(_)) {
+            return;
+        }
+        if job.stopping {
+            self.dialog = None;
+            return self.cancel("Остановлено. Книги не копировались.");
+        }
+        if matches!(job.phase, Phase::AskSpace(_)) {
+            return;
+        }
+        if indexing {
+            self.status = "Жду, пока обновится индекс (ход виден внизу окна)…".into();
+            return;
+        }
+        let Phase::WaitIndex(source) = std::mem::replace(&mut job.phase, Phase::Sort) else { return };
+        let mut text = format!(
+            "Источник: {}\nБиблиотека: {}\nКниг найдено: {}\nРазмер в распакованном виде (вместе с мусором): {}",
+            job.source.display(), job.library.display(), source.books, gb(source.size as i64)
+        );
+        if job.dry {
+            text += "\nПробный прогон, книги не копируются.";
+        }
+        if let Some(s) = &job.sections {
+            let mut v: Vec<_> = s.iter().map(String::as_str).collect();
+            v.sort();
+            text += &format!("\nБерём жанры: {}", v.join(", "));
+        }
+        job.started = Instant::now();
+        let (library, stop) = (job.library.clone(), job.stop.clone());
+        let opt = Options { dry_run: job.dry, min_pages: job.min_pages, sections: job.sections.clone() };
+        job.messages = in_thread(ctx, move |send| {
+            let indexing = |done, total| drop(send.send(Msg::Indexing(done, total)));
+            let progress = |done, name: &str, bytes| drop(send.send(Msg::Progress { done, bytes, name: name.into() }));
+            match sorting::run(&source, &library, &opt, &indexing, &progress, &|| stop.load(Ordering::Relaxed)) {
+                Ok((stats, report)) => Msg::Done(Box::new(stats), report),
+                Err(e) => Msg::Failed(e.to_string()),
+            }
+        });
+        self.write(&text);
+    }
+
+    fn finish(&mut self, stats: Stats, report: Option<PathBuf>) -> Option<PathBuf> {
+        let job = self.job.take()?;
+        let dry = job.dry;
+        let pick = |a: &'static str, b: &'static str| if dry { a } else { b };
+        self.fraction = Some(stats.total as f32 / job.total.max(1) as f32);
+        self.report = report;
+        let copied = pick("Было бы скопировано", "Скопировано");
+        let word = if stats.stopped { "Остановлено" } else { "Готово" };
+        let sec = job.started.elapsed().as_secs_f64();
+        let spent = if sec >= 60.0 { format!("{:.0} мин", sec / 60.0) } else { format!("{sec:.0} с") };
+        self.status = format!("{word}. {copied} книг: {} из {} просмотренных, заняло {spent}.", stats.copied, stats.total);
+
+        let mut summary = stats.to_string();
+        if dry {
+            summary = summary.replacen("скопировано:", "было бы скопировано:", 1);
+            summary = summary.replacen("заменено лучшим", "было бы заменено лучшим", 1);
+        }
+        let mut log = format!(
+            "{word}. {summary}\n{}{} (обработано {}, из них мусор и короткие: {})\n",
+            pick("Займёт в библиотеке: ", "Фактический размер в библиотеке: "),
+            gb(stats.bytes_copied), gb(stats.bytes_total as i64), gb(stats.bytes_skipped as i64)
+        );
+        if let Some(r) = &self.report {
+            log += &format!("Отчёт: {}\n", settings::plain(r));
+        }
+        if !stats.swaps.is_empty() {
+            log += &format!("{} лучшим вариантом:\n{}\n", pick("Были бы заменены", "Заменены"), first(&stats.swaps));
+        }
+        if !stats.error_list.is_empty() {
+            log += &format!("Не удалось обработать:\n{}\n", first(&stats.error_list));
+        }
+        self.write(&log);
+
+        let title = match (dry, stats.stopped) {
+            (true, true) => "Пробный прогон остановлен",
+            (true, false) => "Пробный прогон завершён",
+            (false, true) => "Сортировка остановлена",
+            (false, false) => "Сортировка завершена",
+        };
+        let mut text = format!("Просмотрено книг: {}\n{copied}: {}", stats.total, stats.copied);
+        if !stats.swaps.is_empty() {
+            text += &format!("\n{} лучшим вариантом: {}", pick("Было бы заменено", "Заменено"), stats.swaps.len());
+        }
+        if stats.same_edition > 0 {
+            text += &format!("\nТакое издание уже есть: {}", stats.same_edition);
+        }
+        if stats.stopped {
+            text += &format!("\nУже было в библиотеке: {}\nПропущено (мусор и короткие): {}", stats.already, stats.junk);
+            if !dry {
+                text += "\n\nУже разложенные книги остаются на месте. При следующем запуске они будут пропущены.";
+            }
+        }
+        if stats.errors > 0 {
+            text += &format!("\n\nОшибок: {}, список в журнале.", stats.errors);
+        }
+        self.info(title, text);
+        Some(job.library)
+    }
+
+    pub fn log(&self) -> &str {
+        &self.log
+    }
+}
+
+/// Запускает работу в отдельном потоке; её ответ приходит последним сообщением.
+fn in_thread(ctx: &egui::Context, work: impl FnOnce(&Sender<Msg>) -> Msg + Send + 'static) -> Receiver<Msg> {
+    let (send, receive) = channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let last = work(&send);
+        let _ = send.send(last);
+        ctx.request_repaint();
+    });
+    receive
+}
+
+/// Окно выбора, открытое в нужной папке.
+fn dialog_at(path: &str) -> rfd::FileDialog {
+    let here = Path::new(path.trim()).ancestors().find(|p| p.is_dir());
+    let d = rfd::FileDialog::new();
+    match here {
+        Some(p) => d.set_directory(p),
+        None => d,
+    }
+}
+
+/// Первые 50 строк списка.
+fn first(lines: &[String]) -> String {
+    let more = if lines.len() > 50 { format!("\n…и ещё {}", lines.len() - 50) } else { String::new() };
+    lines[..lines.len().min(50)].join("\n") + &more
+}
+
+/// « · осталось примерно N мин» по объёму уже обработанного.
+fn eta(spent: f64, done: u64, need: u64) -> String {
+    if spent < 10.0 || done == 0 {
+        return " · считаю, сколько осталось…".into();
+    }
+    let left = need.saturating_sub(done) as f64 * spent / done as f64;
+    let m = (left / 60.0).round() as u64;
+    match m {
+        _ if left < 60.0 => " · осталось меньше минуты".into(),
+        0..=59 => format!(" · осталось примерно {m} мин"),
+        _ => format!(" · осталось примерно {} ч {} мин", m / 60, m % 60),
+    }
+}
+
+/// Диск, на котором лежит путь: имя, свободно, всего байт.
+pub fn disk_space(path: &Path) -> Option<(String, u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(folder: *const u16, free: *mut u64, total: *mut u64, all_free: *mut u64) -> i32;
+    }
+    let full = std::path::absolute(path).ok()?;
+    let folder = full.ancestors().find(|p| p.exists())?;
+    let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let (mut free, mut total) = (0, 0);
+    // SAFETY: строка заканчивается нулём, а числа живут до конца вызова
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+    let drive = full.components().next()?.as_os_str().to_string_lossy().to_string();
+    (ok != 0).then_some((drive, free, total))
+}
+
+/// Вопрос поверх окна: Some(true) — первая кнопка, Some(false) — вторая или Esc.
+pub fn modal(ctx: &egui::Context, look: Look, title: &str, text: &str, yes: &str, no: Option<&str>) -> Option<bool> {
+    let mut answer = None;
+    let shown = egui::Modal::new(egui::Id::unique("question")).show(ctx, |ui| {
+        ui.set_width(480.0);
+        ui.heading(title);
+        ui.add_space(8.0);
+        ui.add(Label::new(text).wrap());
+        ui.add_space(12.0);
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            if no.is_some_and(|no| ui.button(no).clicked()) {
+                answer = Some(false);
+            }
+            if ui.add(look.main_button(yes)).clicked() {
+                answer = Some(true);
+            }
+        });
+    });
+    answer.or(shown.should_close().then_some(false))
+}
+
+/// Галочки по разделам: какие жанры брать в библиотеку.
+fn sections_dialog(ctx: &egui::Context, look: Look, chosen: &mut HashSet<String>) -> Option<bool> {
+    let mut answer = None;
+    let shown = egui::Modal::new(egui::Id::unique("sections")).show(ctx, |ui| {
+        ui.set_width(700.0);
+        ui.heading("Какие жанры брать");
+        ui.add(Label::new("В библиотеку попадут только книги отмеченных разделов.").wrap());
+        ui.add_space(8.0);
+        let all = names::all_sections();
+        let half = all.len().div_ceil(2);
+        ScrollArea::vertical().max_height(ctx.content_rect().height() - 220.0).show(ui, |ui| {
+            egui::Grid::new("sections").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
+                for i in 0..half {
+                    for name in [all.get(i), all.get(i + half)].into_iter().flatten() {
+                        let label = match *name {
+                            names::NO_DESCRIPTION => "Без описания (битые файлы)",
+                            names::CHECK => "Проверить (странный автор)",
+                            names::FOREIGN => "Иностранные (не на русском)",
+                            n => n,
+                        };
+                        let mut on = chosen.contains(*name);
+                        if ui.checkbox(&mut on, label).changed() {
+                            if on { chosen.insert(name.to_string()); } else { chosen.remove(*name); }
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui.button("Все").clicked() {
+                chosen.extend(all.iter().map(|s| s.to_string()));
+            }
+            if ui.button("Ни одного").clicked() {
+                chosen.clear();
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Отмена").clicked() {
+                    answer = Some(false);
+                }
+                let apply = ui.add_enabled(!chosen.is_empty(), look.main_button("Применить"));
+                if apply.on_disabled_hover_text("Отметьте хотя бы один раздел").clicked() {
+                    answer = Some(true);
+                }
+            });
+        });
+    });
+    answer.or(shown.should_close().then_some(false))
+}
