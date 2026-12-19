@@ -171,7 +171,7 @@ The “View” button is on the right, in the row with the tabs.
 - “Custom colors…”: the list background, the text color and the selected row color for the classic style. There are ready presets: Light, Paper, Green, Dark.
 
 # Language
-At the bottom of the same menu you choose the language: Русский or English. It changes at once, together with this help. The names of folders and files in the library stay Russian, and book titles stay in the language of the books.
+The program starts in English the first time. At the bottom of the same menu you choose the language: Русский or English. It changes at once, together with this help. The names of folders and files in the library stay Russian, and book titles stay in the language of the books.
 
 # Font size
 In the Claude styles the font comes from Windows. If you increase the text size in Windows settings (Accessibility, “Text size”), the program picks it up at the next start. “Larger font”, “Smaller font” and “Default size” change the size in this program only.

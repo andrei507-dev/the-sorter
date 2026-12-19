@@ -44,6 +44,16 @@ impl Settings {
         self.own.get(key).or_else(|| self.common.get(key)).map(String::as_str)
     }
 
+    /// Английский ли язык. При самом первом запуске английский, а если window.txt остался
+    /// от версии без выбора языка, то русский, как и было. Выбор сразу запоминается.
+    pub fn english(&mut self) -> bool {
+        if self.get("language").is_none() {
+            let first_run = self.own.is_empty();
+            self.save(&[("language", if first_run { "en" } else { "ru" }.into())]);
+        }
+        self.get("language") == Some("en")
+    }
+
     pub fn save(&mut self, values: &[(&str, String)]) {
         self.own.extend(values.iter().map(|(k, v)| (k.to_string(), v.clone())));
         let mut lines: Vec<_> = self.own.iter().map(|(k, v)| format!("{k}={v}")).collect();

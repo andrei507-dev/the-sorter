@@ -484,8 +484,8 @@ fn title() -> &'static str {
 }
 
 fn main() -> eframe::Result {
-    let set = Settings::load();
-    lang::set_english(set.get("language") == Some("en"));
+    let mut set = Settings::load();
+    lang::set_english(set.english());
     let options = eframe::NativeOptions { viewport: place::restore(&set).with_icon(icon()), ..Default::default() };
     eframe::run_native(
         title(),
