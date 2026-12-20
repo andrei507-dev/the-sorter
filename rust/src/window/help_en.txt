@@ -70,7 +70,7 @@ For example: Фантастика \ А \ Азимов Айзек \ Основа�
 - Foreign, the folder “Иностранные”: all books not in Russian, filed directly by author.
 - To check, the folder “Проверить”: Russian books with an odd author, for example written in Latin letters. They are worth a look.
 - No genre, the folder “Без жанра”: the book does not name a genre.
-- Other, the folder “Прочее”: the genre is given, but the program does not know it.
+- Other, the folder “Прочее”: the genre is given, but it does not tell what the book is about. If many books have piled up there, press “Sort out…”: see the Search section.
 - No description, the folder “_Без описания”: the file has no information about the book, so its file name is kept.
 
 # Series
@@ -155,6 +155,14 @@ Select a book and press “Edit…”. Type the year as four digits, pick a genr
 - You can edit several books at once, up to 1000. Click them while holding Ctrl, or click the first one and then the last one with Shift. Ctrl+A selects the whole list. Then press “Edit…”.
 - To cancel your edits, open “Edit…” again and press “Restore original”. The book becomes exactly what it was.
 - Books cannot be edited while sorting or updating the index is running, please wait until it finishes.
+
+# Sort out “Other”
+Websites write genres in different ways, and the new version of the program knows more of them. Books that went to “Other” before can be put in their places:
+- Pick the genre “Other” on the left and press “Sort out…” above the list.
+- The program looks at the genres and shows how many books would move and to which sections. Nothing changes until you press “Move”.
+- The files themselves stay the same, only the folder changes. Favorites and your edits are kept.
+- A list of what moved from where to where is in the library folder: “_Разбор Прочего 1.txt”.
+- You can stop the move and continue later with the same button.
 
 # Index
 To search quickly, the program keeps the list of books in a separate file, the index. It is updated automatically: right after sorting, and when the program opens the library. The progress is shown at the bottom right on any tab, and you can use the program meanwhile. Use the “Update index” button at the bottom right if you added or removed files in the library folder yourself while the program was open.

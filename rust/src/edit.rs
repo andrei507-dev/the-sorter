@@ -80,7 +80,7 @@ fn set_genre(desc: &[u8], tag: &str, codes: &[String], section: &str) -> Option<
     }
     let group = |c: &String| genres::group(std::slice::from_ref(c));
     let old = genres::group(codes);
-    let ready = codes.iter().position(|c| group(c) == section); // такой жанр у книги уже есть, но не первый
+    let ready = codes.iter().position(|c| genres::known(c) == Some(section)); // такой жанр у книги уже есть, но не первый
     let first = match ready {
         Some(i) => desc[places[i].clone()].to_vec(),
         None => format!("<{tag}genre>{}</{tag}genre>", genres::code(section)?).into_bytes(),
@@ -139,7 +139,7 @@ fn taken(root: &Path, p: &Path, now: &Path) -> bool {
 }
 
 /// Свободное имя: само p, имена другого издания, потом « 2», « 3»…
-fn free(root: &Path, p: PathBuf, now: &Path, book: Option<&Book>) -> PathBuf {
+pub(crate) fn free(root: &Path, p: PathBuf, now: &Path, book: Option<&Book>) -> PathBuf {
     if !taken(root, &p, now) {
         return p;
     }
@@ -163,14 +163,20 @@ fn destination(root: &Path, now: &Path, old: &Book, new: &Book, section: Option<
     free(root, folder.join(name), now, Some(new))
 }
 
+/// Создаёт папку книги. Если такая уже есть, но записана другими буквами («кузнецов» и «Кузнецов»), путь берётся как на диске.
+pub(crate) fn make_folder(root: &Path, dest: &Path) -> io::Result<PathBuf> {
+    let dir = dest.parent().unwrap_or(Path::new(""));
+    std::fs::create_dir_all(root.join(dir))?;
+    let real = || Some(root.join(dir).canonicalize().ok()?.strip_prefix(root.canonicalize().ok()?).ok()?.join(dest.file_name()?));
+    Ok(real().unwrap_or_else(|| dest.to_path_buf()))
+}
+
 /// Кладёт новые байты и переносит файл. Если что-то не вышло, книга остаётся прежней.
 fn store(ix: &mut Index, path: &str, dest: &Path, raw: &[u8], new: &[u8], edit: Option<&Edit>) -> Result<String> {
     let root = ix.library().to_path_buf();
-    let (from, to) = (root.join(path), root.join(dest));
+    let dest = make_folder(&root, dest)?;
+    let (from, to) = (root.join(path), root.join(&dest));
     let to_name = dest.to_string_lossy().into_owned();
-    if let Some(dir) = to.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     sorting::write_book(&from, new)?;
     let moved = ix.moved(path, &to_name, &from, edit, || if from == to { Ok(()) } else { std::fs::rename(&from, &to) });
     if let Err(e) = moved {

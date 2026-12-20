@@ -3,6 +3,7 @@
 use fb2sorter::lang::t;
 use eframe::egui;
 use fb2sorter::edit::{self, Change};
+use fb2sorter::sift::{self, Done, Plan};
 use fb2sorter::index::{Entry, Filter, Index, Result};
 use fb2sorter::source::long_path;
 use std::collections::HashSet;
@@ -20,6 +21,8 @@ pub enum Ask {
     Toggle(String),
     Edit(Vec<String>, Change),
     Undo(Vec<String>), // вернуть книгу, какой она была до исправлений
+    Sift(Arc<AtomicBool>),             // посмотреть, что можно забрать из «Прочего»
+    Carry(Arc<Plan>, Arc<AtomicBool>), // перенести
     Reload, // индекс обновился, списки нужно прочитать заново
 }
 
@@ -32,6 +35,10 @@ pub enum Answer {
     Updated(std::result::Result<usize, String>),
     Editing(usize, usize),
     Edited { done: Vec<String>, failed: Vec<String> }, // новые пути книг и ошибки
+    Sifting(usize, usize),
+    Planned(Plan),
+    Carried(Done),
+    SiftFailed(String),
     Failed(String),
 }
 
@@ -136,6 +143,21 @@ fn answer(ix: &mut Index, ask: Ask, out: &Out) -> Result<()> {
     match ask {
         Ask::Edit(paths, change) => each(ix, paths, out, |ix, path| edit::apply(ix, path, &change)),
         Ask::Undo(paths) => each(ix, paths, out, edit::undo),
+        Ask::Sift(stop) => {
+            match sift::plan(ix, &|done, total| out.send(Answer::Sifting(done, total)), &|| stop.load(Ordering::Relaxed)) {
+                Ok(Some(plan)) => out.send(Answer::Planned(plan)),
+                Ok(None) => {} // окошко уже закрыли
+                Err(e) => out.send(Answer::SiftFailed(e.to_string())),
+            }
+        }
+        Ask::Carry(plan, stop) => {
+            let list = sift::free_list(ix.library());
+            let progress = |done, total| out.send(Answer::Sifting(done, total));
+            match sift::carry(ix, &plan, &list, &progress, &|| stop.load(Ordering::Relaxed)) {
+                Ok(done) => out.send(Answer::Carried(done)),
+                Err(e) => out.send(Answer::SiftFailed(e.to_string())),
+            }
+        }
         Ask::Open { .. } => {}
         Ask::Reload => lists(ix, out)?,
         Ask::Favorites => out.send(Answer::Favorites(ix.favorites()?)),

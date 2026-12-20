@@ -1,7 +1,7 @@
 //! Снимок окна для проверки без мышки:
 //! --shot файл.bmp [--tab sort|favorites] [--query слова] [--genre жанр] [--series серия] [--look dark|light|usual] [--accent amber]
 //! [--start] начать сортировку, [--dry] пробный прогон, [--stop-after секунд] остановить, [--wait секунд] ждать до снимка,
-//! [--lang en] язык, [--help-page] открыть справку, [--mark строк] выбрать несколько книг, [--edit] открыть «Исправить», [--new-genre название], [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
+//! [--lang en] язык, [--help-page] открыть справку, [--mark строк] выбрать несколько книг, [--edit] открыть «Исправить», [--new-genre название], [--sift] открыть разбор «Прочего», [--carry] и перенести книги, [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
 
 use fb2sorter::lang::t;
 use crate::colors::Colors;
@@ -53,6 +53,7 @@ impl Window {
             self.help.show_topic(ctx, t("Поиск", "Search"));
         }
         self.edit_shot = args.iter().any(|a| a == "--edit");
+        self.sift_shot = args.iter().any(|a| a == "--sift");
         self.menu_shot = args.iter().any(|a| a == "--menu");
         if args.iter().any(|a| a == "--colors") {
             self.colors = Some(Colors::new(&self.set));
@@ -91,6 +92,15 @@ impl Window {
                 d.new_genre = args.get(i + 1).cloned();
             }
         }
+        if !busy && ready && std::mem::take(&mut self.sift_shot) {
+            self.search.sift = true;
+        }
+        if std::env::args().any(|a| a == "--carry") {
+            if let Some(ask) = self.sift.as_mut().and_then(|s| s.start()) {
+                self.send(ask);
+            }
+        }
+        let busy = busy || self.sift.as_ref().is_some_and(|s| s.working());
         let Some(shot) = &mut self.shot else { return };
         ctx.request_repaint();
         if shot.stop_at.is_some_and(|t| Instant::now() > t) {

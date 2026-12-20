@@ -1,6 +1,6 @@
 //! Вкладка «Поиск»: строка запроса и панель «Жанры» или «Серии».
 
-use fb2sorter::genres::shown;
+use fb2sorter::genres::{shown, OTHER_GENRE};
 use fb2sorter::lang::{english, t};
 use fb2sorter::tr;
 use crate::list::BookList;
@@ -27,6 +27,7 @@ pub struct Search {
     pub side_open: bool,
     pub focus: bool, // поставить курсор в строку поиска
     pub answered: bool,
+    pub sift: bool, // нажали «Разобрать…»
 }
 
 impl Search {
@@ -44,6 +45,7 @@ impl Search {
             side_open: true,
             focus: true,
             answered: false,
+            sift: false,
         }
     }
 
@@ -109,6 +111,10 @@ impl Search {
             if ui.button("✖").on_hover_text(t("Искать во всей библиотеке", "Search the whole library")).clicked() {
                 (self.filter.section, self.filter.letter, self.filter.series) = (None, None, None);
                 changed = true;
+            }
+            if self.filter.section.as_deref() == Some(OTHER_GENRE) {
+                let hint = t("Найти книги, которым место в других разделах. Сначала покажу, сколько их и куда", "Find the books that belong in other sections. First you see how many and where to");
+                self.sift |= ui.button(t("Разобрать…", "Sort out…")).on_hover_text(hint).clicked();
             }
             if self.filter.section.is_none() || self.shown.section != self.filter.section {
                 return;

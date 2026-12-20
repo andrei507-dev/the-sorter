@@ -405,6 +405,13 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Пути всех книг раздела.
+    pub fn paths_in(&self, section: &str) -> Result<Vec<String>> {
+        let mut q = self.db.prepare("SELECT path FROM books WHERE section=?1 ORDER BY path")?;
+        let rows = q.query_map([section], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Буквы, с которых начинаются фамилии авторов раздела: русские, латинские, «#».
     pub fn letters(&self, section: &str) -> Result<Vec<(String, usize)>> {
         let mut q = self.db.prepare("SELECT letter(author), COUNT(*) FROM books WHERE section=?1 GROUP BY 1")?;

@@ -13,7 +13,7 @@ fn own_genre_lives_with_its_books() {
     for n in 1..=3 {
         let text: String = (0..300).map(|i| format!("<p>номер{n} слово{i}</p>")).collect();
         let book = format!(
-            "<?xml version=\"1.0\" encoding=\"windows-1251\"?><FictionBook><description><title-info><genre>periodic</genre><author/>\
+            "<?xml version=\"1.0\" encoding=\"windows-1251\"?><FictionBook><description><title-info><genre>странный</genre><author/>\
              <book-title>Цигун {n}</book-title><annotation><p>Журнал</p></annotation><lang>ru</lang></title-info></description><body>{text}</body></FictionBook>"
         );
         std::fs::write(src.join(format!("{n}.fb2")), encoding_rs::WINDOWS_1251.encode(&book).0).unwrap();
@@ -39,7 +39,7 @@ fn own_genre_lives_with_its_books() {
     let second = edit::apply(&mut ix, &home(2), &to("боевые искусства & СПОРТ")).unwrap(); // тот же жанр
     assert!(second.starts_with(name));
     let b = fb2::parse(&std::fs::read(lib.join(&new)).unwrap()).unwrap();
-    assert_eq!(b.genres, [name, "periodic"]);
+    assert_eq!(b.genres, [name, "странный"]);
     assert!(genres::all().contains(&name) && names::all_sections().contains(&name));
 
     // после перезапуска жанр узнаётся по самой библиотеке
@@ -51,7 +51,7 @@ fn own_genre_lives_with_its_books() {
 
     // из своего жанра в готовый: прежнее название из книги уходит
     let third = edit::apply(&mut ix, &second, &to("Проза")).unwrap();
-    assert_eq!(fb2::parse(&std::fs::read(lib.join(&third)).unwrap()).unwrap().genres, ["prose", "periodic"]);
+    assert_eq!(fb2::parse(&std::fs::read(lib.join(&third)).unwrap()).unwrap().genres, ["prose", "странный"]);
     drop(ix);
     assert_eq!(sort().copied, 0); // исходники не раздваивают исправленное
 

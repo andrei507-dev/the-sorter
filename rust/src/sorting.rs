@@ -383,6 +383,11 @@ fn write_folder(dir: &Path, series: Vec<(String, Vec<SeriesBook>)>, dry_run: boo
     Ok(files)
 }
 
+/// Списки серий папки, куда добавились книги.
+pub(crate) fn add_series(dir: &Path, series: impl Iterator<Item = String>) -> io::Result<()> {
+    write_folder(dir, series.map(|s| (s, Vec::new())).collect(), false).map(|_| ())
+}
+
 /// Обновляет список серии после исправления книги. Книг меньше двух — прежний список убирается.
 pub(crate) fn renew_series(dir: &Path, series: &str) -> io::Result<()> {
     if dir.is_dir() && write_folder(dir, vec![(series.to_string(), Vec::new())], false)? == 0 {

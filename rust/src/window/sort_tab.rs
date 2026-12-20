@@ -77,12 +77,17 @@ impl SortTab {
     pub fn new(set: &Settings) -> Self {
         index::own_genres(&PathBuf::from(set.get("library").unwrap_or_default().trim()));
         let sections = set.get("sections").filter(|s| *s != "*");
+        let mut sections: Option<HashSet<String>> = sections.map(|s| s.split('|').map(String::from).collect());
+        // «Периодика» и «Спорт» появились позже, раньше такие книги шли в «Прочее»
+        if let Some(s) = sections.as_mut().filter(|s| set.get("genres") != Some("2") && s.contains(genres::OTHER_GENRE)) {
+            s.extend(["Периодика", "Спорт"].map(String::from));
+        }
         SortTab {
             source: set.get("source").unwrap_or_default().to_string(),
             library: set.get("library").unwrap_or_default().to_string(),
             dry: false,
             min_pages: set.get("min_pages").and_then(|s| s.parse().ok()).unwrap_or(text::SMALL_PAGES),
-            sections: sections.map(|s| s.split('|').map(String::from).collect()),
+            sections,
             status: Self::hello(),
             log: String::new(),
             report: None,
@@ -98,7 +103,7 @@ impl SortTab {
             if chosen.insert(section.to_string()) {
                 let mut v: Vec<_> = chosen.iter().cloned().collect();
                 v.sort();
-                set.save(&[("sections", v.join("|"))]);
+                set.save(&[("sections", v.join("|")), ("genres", "2".into())]);
             }
         }
     }
@@ -267,7 +272,7 @@ impl SortTab {
                 let all = names::all_sections().iter().all(|n| chosen.contains(*n));
                 let mut v: Vec<_> = chosen.iter().cloned().collect();
                 v.sort();
-                set.save(&[("sections", if all { "*".into() } else { v.join("|") })]);
+                set.save(&[("sections", if all { "*".into() } else { v.join("|") }), ("genres", "2".into())]);
                 self.sections = (!all).then_some(chosen);
             }
             _ => {}

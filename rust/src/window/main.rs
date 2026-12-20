@@ -8,6 +8,7 @@ mod list;
 mod look;
 mod place;
 mod search;
+mod sift;
 mod settings;
 mod shot;
 mod sort_tab;
@@ -61,9 +62,11 @@ struct Window {
     help: Help,
     colors: Option<Colors>,
     edit: Option<edit::EditBook>,
+    sift: Option<sift::Sift>,
     edited: HashSet<String>, // исправленные книги
     place: place::Place,
     edit_shot: bool, // открыть «Исправить» на снимке
+    sift_shot: bool, // открыть разбор на снимке
     menu_shot: bool, // показать меню «Вид» на снимке
     wheel: f32, // сколько накрутили колёсиком с Ctrl
 }
@@ -102,9 +105,11 @@ impl Window {
             help: Help::default(),
             colors: None,
             edit: None,
+            sift: None,
             edited: HashSet::new(),
             place: Default::default(),
             edit_shot: false,
+            sift_shot: false,
             menu_shot: false,
             wheel: 1.0,
             set,
@@ -119,6 +124,7 @@ impl Window {
     fn open_library(&mut self, library: PathBuf) {
         self.number += 1;
         self.edit = None;
+        self.sift = None;
         self.indexing = None;
         self.search.list.show(Vec::new());
         self.search.list.status = t("Открываю индекс…", "Opening the index…").into();
@@ -197,6 +203,28 @@ impl Window {
                     let note = if done.len() == 1 { tr!("Исправлено: {path}", "Edited: {path}") } else { tr!("Исправлено книг: {}", "Books edited: {}", done.len()) };
                     self.index_note = Some((note, Instant::now()));
                     (self.search.list.find, self.fav_list.find) = (Some(path.clone()), Some(path.clone()));
+                    self.send(Ask::Reload);
+                }
+                Answer::Sifting(done, total) => {
+                    if let Some(s) = &mut self.sift {
+                        s.progress(done, total);
+                    }
+                }
+                Answer::Planned(plan) => {
+                    if let Some(s) = &mut self.sift {
+                        s.planned(plan);
+                    }
+                }
+                Answer::Carried(done) => {
+                    if let Some(s) = &mut self.sift {
+                        s.done(done);
+                    }
+                    self.send(Ask::Reload);
+                }
+                Answer::SiftFailed(e) => {
+                    if let Some(s) = &mut self.sift {
+                        s.failed(e);
+                    }
                     self.send(Ask::Reload);
                 }
                 Answer::Failed(e) => {
@@ -409,6 +437,11 @@ impl Window {
             self.search.list.find = None;
             self.send(Ask::Find(self.search.filter.clone()));
         }
+        if std::mem::take(&mut self.search.sift) {
+            let (dialog, ask) = sift::Sift::new();
+            self.sift = Some(dialog);
+            self.send(ask);
+        }
         if let Some(a) = action {
             self.act(a, self.search.list.current().cloned());
         }
@@ -423,6 +456,31 @@ impl Window {
         if let Some(a) = action {
             self.act(a, self.fav_list.current().cloned());
         }
+    }
+
+    fn sift_dialog(&mut self, ctx: &egui::Context) {
+        let blocked = if self.sort.running() {
+            Some(t("Идёт сортировка. Перенести книги можно будет, когда она закончится.", "Sorting is running. You can move the books when it finishes."))
+        } else if self.indexing.is_some() {
+            Some(t("Обновляется индекс, подождите немного.", "The index is being updated, please wait."))
+        } else {
+            None
+        };
+        match self.sift.as_mut().and_then(|s| s.ui(ctx, self.look, blocked)) {
+            Some(sift::Act::Ask(ask)) => self.send(ask),
+            Some(sift::Act::OpenList(list)) => open_path(&list),
+            Some(sift::Act::Close) => {
+                if let Some(s) = self.sift.take() {
+                    s.halt();
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Книги библиотеки сейчас переписываются или переезжают.
+    fn changing(&self) -> bool {
+        self.edit.as_ref().is_some_and(|e| e.busy) || self.sift.as_ref().is_some_and(|s| s.moving())
     }
 
     fn edit_dialog(&mut self, ctx: &egui::Context) {
@@ -453,10 +511,13 @@ impl Window {
             self.ask_quit = true;
         }
         // книги, которые исправляются прямо сейчас, тоже дописываются до конца
-        let busy = self.edit.as_ref().is_some_and(|e| e.busy);
+        let busy = self.changing();
         if busy && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_later = true;
+            if let Some(s) = &self.sift {
+                s.halt();
+            }
         }
         if self.close_later && !busy {
             self.close_later = false;
@@ -506,7 +567,7 @@ impl eframe::App for Window {
         let ctx = ui.ctx().clone();
         self.place.watch(&ctx);
         self.hot_keys(&ctx);
-        if let Some(library) = self.sort.tick(&ctx, self.indexing.is_some() || self.edit.as_ref().is_some_and(|e| e.busy)) {
+        if let Some(library) = self.sort.tick(&ctx, self.indexing.is_some() || self.changing()) {
             self.disk = None;
             self.open_library(library); // новые книги сразу видны в поиске
         }
@@ -530,6 +591,7 @@ impl eframe::App for Window {
             }
         }
         self.edit_dialog(&ctx);
+        self.sift_dialog(&ctx);
         self.help.ui(&ctx, self.look);
         if self.menu_shot {
             egui::Window::new("menu").show(&ctx, |ui| self.view_menu(ui));

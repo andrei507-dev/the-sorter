@@ -1,7 +1,7 @@
 //! Жанры: код из книги -> раздел библиотеки.
 
 use crate::lang::t;
-use crate::names;
+use crate::{guess, names};
 use std::sync::RwLock;
 
 /// Точные коды, проверяются первыми.
@@ -38,6 +38,12 @@ const EXACT: &[(&str, &str)] = &[
     ("literature_history", "Наука и образование"),
     ("architecture", "Искусство"),
     ("современная проза", "Проза"),
+    ("periodic", "Периодика"),
+    ("newspapers", "Периодика"),
+    ("sport", "Спорт"),
+    // так назывались бы свои жанры, созданные в прежней версии
+    ("периодика", "Периодика"),
+    ("спорт", "Спорт"),
 ];
 
 /// Начало кода: «sf» подходит и к «sf», и к «sf_fantasy».
@@ -90,20 +96,20 @@ pub fn group(codes: &[String]) -> &'static str {
     if codes.iter().all(|c| c.trim().is_empty()) {
         return NO_GENRE;
     }
-    for code in codes {
-        let c = code.trim().to_lowercase();
-        if let Some(g) = own().into_iter().find(|g| g.to_lowercase() == c) {
-            return g; // жанр, который создали вы, записан в книге своим названием
-        }
-        if let Some((_, g)) = EXACT.iter().find(|(k, _)| *k == c) {
-            return g;
-        }
-        let fits = |p: &str| c.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with('_'));
-        if let Some((_, g)) = PREFIX.iter().find(|(p, _)| fits(p)) {
-            return g;
-        }
+    // сначала знакомые жанры, и только если их нет — догадка по словам
+    codes.iter().find_map(|c| known(c)).or_else(|| guess::section(codes, known)).unwrap_or(OTHER_GENRE)
+}
+
+/// Раздел для жанра, который программа знает точно.
+pub fn known(code: &str) -> Option<&'static str> {
+    let c = code.trim().to_lowercase();
+    // жанр, который создали вы, записан в книге своим названием
+    if let Some(g) = own().into_iter().find(|g| g.to_lowercase() == c) {
+        return Some(g);
     }
-    OTHER_GENRE
+    let fits = |p: &str| c.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with('_'));
+    let exact = EXACT.iter().find(|(k, _)| *k == c);
+    exact.or_else(|| PREFIX.iter().find(|(p, _)| fits(p))).map(|(_, g)| *g)
 }
 
 /// Какой код вписать в книгу, если для неё выбрали этот раздел.
@@ -118,10 +124,12 @@ const CODES: &[(&str, &str)] = &[
     ("Компьютеры и интернет", "computers"),
     ("Любовные романы", "love"),
     ("Наука и образование", "science"),
+    ("Периодика", "periodic"),
     ("Поэзия и драматургия", "poetry"),
     ("Приключения", "adventure"),
     ("Проза", "prose"),
     ("Религия и эзотерика", "religion"),
+    ("Спорт", "sport"),
     ("Справочная литература", "reference"),
     ("Старинная литература", "antique"),
     ("Ужасы и мистика", "sf_horror"),
@@ -212,10 +220,12 @@ const ENGLISH: &[(&str, &str)] = &[
     ("Компьютеры и интернет", "Computers and internet"),
     ("Любовные романы", "Romance"),
     ("Наука и образование", "Science and education"),
+    ("Периодика", "Periodicals"),
     ("Поэзия и драматургия", "Poetry and drama"),
     ("Приключения", "Adventure"),
     ("Проза", "General fiction"),
     ("Религия и эзотерика", "Religion and esoterica"),
+    ("Спорт", "Sports"),
     ("Справочная литература", "Reference"),
     ("Старинная литература", "Old literature"),
     ("Ужасы и мистика", "Horror and supernatural"),
