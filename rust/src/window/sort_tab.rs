@@ -10,7 +10,7 @@ use crate::{gb, open_path};
 use eframe::egui::{self, Align, Label, RichText, ScrollArea};
 use fb2sorter::sorting::{self, Options, Stats};
 use fb2sorter::source::{long_path, Source};
-use fb2sorter::{names, text};
+use fb2sorter::{index, names, text};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,6 +75,7 @@ pub struct SortTab {
 
 impl SortTab {
     pub fn new(set: &Settings) -> Self {
+        index::own_genres(&PathBuf::from(set.get("library").unwrap_or_default().trim()));
         let sections = set.get("sections").filter(|s| *s != "*");
         SortTab {
             source: set.get("source").unwrap_or_default().to_string(),
@@ -88,6 +89,17 @@ impl SortTab {
             fraction: Some(0.0),
             job: None,
             dialog: None,
+        }
+    }
+
+    /// Новый жанр сразу отмечен в «Какие жанры брать».
+    pub fn allow(&mut self, section: &str, set: &mut Settings) {
+        if let Some(chosen) = &mut self.sections {
+            if chosen.insert(section.to_string()) {
+                let mut v: Vec<_> = chosen.iter().cloned().collect();
+                v.sort();
+                set.save(&[("sections", v.join("|"))]);
+            }
         }
     }
 
@@ -176,6 +188,9 @@ impl SortTab {
             ui.label(t("Какие жанры брать:", "Genres to take:"));
             ui.label(RichText::new(self.sections_text()).strong());
             if ui.add_enabled(free, egui::Button::new(t("Выбрать…", "Choose…"))).clicked() {
+                if !self.running() {
+                    index::own_genres(&self.library_path());
+                }
                 let all = || names::all_sections().into_iter().map(String::from).collect();
                 self.dialog = Some(Dialog::Sections(self.sections.clone().unwrap_or_else(all)));
             }

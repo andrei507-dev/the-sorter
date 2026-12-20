@@ -18,8 +18,8 @@ pub enum Ask {
     Find(Filter),
     Favorites,
     Toggle(String),
-    Edit(String, Change),
-    Undo(String), // вернуть книгу, какой она была до исправлений
+    Edit(Vec<String>, Change),
+    Undo(Vec<String>), // вернуть книгу, какой она была до исправлений
     Reload, // индекс обновился, списки нужно прочитать заново
 }
 
@@ -30,7 +30,8 @@ pub enum Answer {
     Favs(HashSet<String>), // пути отмеченных книг
     Updating(usize, usize),
     Updated(std::result::Result<usize, String>),
-    Edited(std::result::Result<String, String>), // новый путь книги
+    Editing(usize, usize),
+    Edited { done: Vec<String>, failed: Vec<String> }, // новые пути книг и ошибки
     Failed(String),
 }
 
@@ -106,6 +107,7 @@ fn open(library: &Path) -> Result<Index> {
 }
 
 fn lists(ix: &Index, out: &Out) -> Result<()> {
+    ix.load_genres()?;
     out.send(Answer::Lists {
         count: ix.count()?,
         size: ix.total_size()?,
@@ -117,10 +119,23 @@ fn lists(ix: &Index, out: &Out) -> Result<()> {
     Ok(())
 }
 
+/// Исправляет книги по очереди. Ошибка в одной не мешает остальным.
+fn each(ix: &mut Index, paths: Vec<String>, out: &Out, act: impl Fn(&mut Index, &str) -> Result<String>) {
+    let (mut done, mut failed) = (Vec::new(), Vec::new());
+    for (i, path) in paths.iter().enumerate() {
+        out.send(Answer::Editing(i, paths.len()));
+        match act(ix, path) {
+            Ok(new) => done.push(new),
+            Err(e) => failed.push(format!("{path}: {e}")),
+        }
+    }
+    out.send(Answer::Edited { done, failed });
+}
+
 fn answer(ix: &mut Index, ask: Ask, out: &Out) -> Result<()> {
     match ask {
-        Ask::Edit(path, change) => out.send(Answer::Edited(edit::apply(ix, &path, &change).map_err(|e| e.to_string()))),
-        Ask::Undo(path) => out.send(Answer::Edited(edit::undo(ix, &path).map_err(|e| e.to_string()))),
+        Ask::Edit(paths, change) => each(ix, paths, out, |ix, path| edit::apply(ix, path, &change)),
+        Ask::Undo(paths) => each(ix, paths, out, edit::undo),
         Ask::Open { .. } => {}
         Ask::Reload => lists(ix, out)?,
         Ask::Favorites => out.send(Answer::Favorites(ix.favorites()?)),
@@ -197,11 +212,11 @@ mod tests {
         assert_eq!(wait(&answers, favs), 0);
 
         let change = Change { year: Some("1961".into()), section: Some("Фантастика".into()) };
-        ask.send(Ask::Edit(books[0].path.clone(), change)).unwrap();
-        let path = wait(&answers, |a| if let Answer::Edited(p) = a { Some(p) } else { None }).unwrap();
+        ask.send(Ask::Edit(vec![books[0].path.clone()], change)).unwrap();
+        let path = wait(&answers, |a| if let Answer::Edited { mut done, .. } = a { done.pop() } else { None });
         assert_eq!(path, r"Фантастика\Л\Лем\Солярис 1961.fb2");
-        ask.send(Ask::Undo(path)).unwrap();
-        let path = wait(&answers, |a| if let Answer::Edited(p) = a { Some(p) } else { None }).unwrap();
+        ask.send(Ask::Undo(vec![path])).unwrap();
+        let path = wait(&answers, |a| if let Answer::Edited { mut done, .. } = a { done.pop() } else { None });
         assert_eq!(path, books[0].path);
 
         drop(ask);

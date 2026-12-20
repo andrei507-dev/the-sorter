@@ -1,5 +1,9 @@
 //! Жанры: код из книги -> раздел библиотеки.
 
+use crate::lang::t;
+use crate::names;
+use std::sync::RwLock;
+
 /// Точные коды, проверяются первыми.
 const EXACT: &[(&str, &str)] = &[
     ("thriller", "Детективы и триллеры"),
@@ -88,6 +92,9 @@ pub fn group(codes: &[String]) -> &'static str {
     }
     for code in codes {
         let c = code.trim().to_lowercase();
+        if let Some(g) = own().into_iter().find(|g| g.to_lowercase() == c) {
+            return g; // жанр, который создали вы, записан в книге своим названием
+        }
         if let Some((_, g)) = EXACT.iter().find(|(k, _)| *k == c) {
             return g;
         }
@@ -123,12 +130,70 @@ const CODES: &[(&str, &str)] = &[
     ("Юмор", "humor"),
 ];
 
-pub fn code(section: &str) -> Option<&'static str> {
-    CODES.iter().find(|(s, _)| *s == section).map(|(_, c)| *c)
+/// Код для записи в книгу. У своего жанра это его название, буквы записаны номерами: так оно не зависит от кодировки книги.
+pub fn code(section: &str) -> Option<String> {
+    if let Some((_, c)) = CODES.iter().find(|(s, _)| *s == section) {
+        return Some(c.to_string());
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == ' ';
+    let letter = |c: char| if plain(c) { c.to_string() } else { format!("&#{};", c as u32) };
+    own().contains(&section).then(|| section.chars().map(letter).collect())
 }
 
-/// Все жанры по алфавиту, без повторов.
+/// Жанры, которые создали вы: папки библиотеки, которых нет среди готовых разделов.
+static OWN: RwLock<Vec<&'static str>> = RwLock::new(Vec::new());
+
+fn own() -> Vec<&'static str> {
+    OWN.read().map(|v| v.clone()).unwrap_or_default()
+}
+
+fn is_special(name: &str) -> bool {
+    [NO_GENRE, OTHER_GENRE, names::FOREIGN, names::CHECK, names::NO_DESCRIPTION].iter().any(|s| s.to_lowercase() == name.to_lowercase())
+}
+
+/// Запоминает свои жанры открытой библиотеки.
+pub fn set_own<'a>(sections: impl Iterator<Item = &'a str>) {
+    let known = own();
+    let list = sections
+        .filter(|s| !s.starts_with(['_', '.']) && !is_special(s) && !ready().contains(s))
+        // названий единицы, и нужны они до конца работы
+        .map(|s| known.iter().find(|k| **k == s).copied().unwrap_or_else(|| Box::leak(s.to_string().into_boxed_str())))
+        .collect();
+    if let Ok(mut v) = OWN.write() {
+        *v = list;
+    }
+}
+
+/// Жанр по названию, которое ввели: готовый, свой или новый.
+pub fn find_or_new(name: &str) -> Result<&'static str, &'static str> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let low = name.to_lowercase();
+    if let Some(s) = all().into_iter().find(|s| s.to_lowercase() == low || shown(s).to_lowercase() == low) {
+        return Ok(s);
+    }
+    if is_special(&name) {
+        return Err(t("так называется особый раздел, выберите другое название", "this is the name of a special section, choose another one"));
+    }
+    if name.starts_with(['_', '.']) || !name.contains(char::is_alphanumeric) || names::safe_name(&name, 40) != name {
+        return Err(t("такое название не подойдёт для папки: до 40 знаков, без \\ / : * ? \" < > |", "this name cannot be a folder: up to 40 characters, without \\ / : * ? \" < > |"));
+    }
+    let name: &'static str = Box::leak(name.into_boxed_str());
+    if let Ok(mut v) = OWN.write() {
+        v.push(name);
+    }
+    Ok(name)
+}
+
+/// Готовые и свои жанры по алфавиту.
 pub fn all() -> Vec<&'static str> {
+    let mut v = ready();
+    v.extend(own());
+    v.sort();
+    v
+}
+
+/// Готовые жанры по алфавиту, без повторов.
+pub fn ready() -> Vec<&'static str> {
     let mut v: Vec<_> = EXACT.iter().chain(PREFIX).map(|(_, g)| *g).collect();
     v.sort();
     v.dedup();
@@ -174,8 +239,8 @@ pub fn shown(section: &str) -> &str {
 mod tests {
     #[test]
     fn every_genre_has_a_code() {
-        for s in super::all() {
-            assert_eq!(super::group(&[super::code(s).unwrap_or(s).to_string()]), s);
+        for s in super::ready() {
+            assert_eq!(super::group(&[super::code(s).unwrap()]), s);
         }
     }
 

@@ -155,6 +155,7 @@ impl Library<'_> {
     fn load(&mut self, indexing: &dyn Fn(usize, usize), stop: &dyn Fn() -> bool) -> index::Result<()> {
         let mut ix = Index::open(self.root)?;
         ix.update(indexing, stop)?;
+        ix.load_genres()?;
         self.edits = ix.edited()?.into_iter().map(|(path, e)| (PathBuf::from(path), e)).collect();
         for (path, size, author, title) in ix.catalog()? {
             let first = author.split("; ").next().unwrap_or("");

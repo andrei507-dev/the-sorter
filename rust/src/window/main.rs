@@ -55,6 +55,7 @@ struct Window {
     index_note: Option<(String, Instant)>, // сообщение об индексе, видно 10 секунд
     disk: Option<(PathBuf, Instant, String)>,
     ask_quit: bool,
+    close_later: bool,
     quitting: Option<Instant>, // ждём, пока остановится сортировка
     shot: Option<shot::Shot>,
     help: Help,
@@ -95,6 +96,7 @@ impl Window {
             index_note: None,
             disk: None,
             ask_quit: false,
+            close_later: false,
             quitting: None,
             shot: None,
             help: Help::default(),
@@ -180,16 +182,22 @@ impl Window {
                     self.index_note = Some((note, Instant::now()));
                     self.send(Ask::Reload);
                 }
-                Answer::Edited(Ok(path)) => {
-                    self.edit = None;
-                    self.index_note = Some((tr!("Исправлено: {path}", "Edited: {path}"), Instant::now()));
-                    (self.search.list.find, self.fav_list.find) = (Some(path.clone()), Some(path));
-                    self.send(Ask::Reload);
-                }
-                Answer::Edited(Err(e)) => {
+                Answer::Editing(done, total) => {
                     if let Some(d) = &mut self.edit {
-                        (d.busy, d.error) = (false, e);
+                        d.progress = (done, total);
                     }
+                }
+                Answer::Edited { done, failed } => {
+                    if let Some(d) = self.edit.as_mut().filter(|_| !failed.is_empty()) {
+                        d.finish(done.len(), &failed); // об ошибках говорим в том же окошке
+                    } else {
+                        self.edit = None;
+                    }
+                    let Some(path) = done.first() else { continue };
+                    let note = if done.len() == 1 { tr!("Исправлено: {path}", "Edited: {path}") } else { tr!("Исправлено книг: {}", "Books edited: {}", done.len()) };
+                    self.index_note = Some((note, Instant::now()));
+                    (self.search.list.find, self.fav_list.find) = (Some(path.clone()), Some(path.clone()));
+                    self.send(Ask::Reload);
                 }
                 Answer::Failed(e) => {
                     self.indexing = None;
@@ -207,7 +215,10 @@ impl Window {
             Action::Open => open_path(&path),
             Action::ShowInFolder => explorer(format!("/select,\"{}\"", settings::plain(&path))),
             Action::ToggleFav => self.send(Ask::Toggle(book.path)),
-            Action::Edit => self.edit = Some(edit::EditBook::new(&book, self.edited.contains(&book.path))),
+            Action::Edit => {
+                let list = if self.tab == Tab::Favorites { &self.fav_list } else { &self.search.list };
+                self.edit = Some(edit::EditBook::new(&list.chosen(), &self.edited));
+            }
         }
     }
 
@@ -424,7 +435,12 @@ impl Window {
             None
         };
         match self.edit.as_mut().and_then(|e| e.ui(ctx, self.look, blocked)) {
-            Some(Ok(ask)) => self.send(ask),
+            Some(Ok(ask)) => {
+                if let Ask::Edit(_, fb2sorter::edit::Change { section: Some(s), .. }) = &ask {
+                    self.sort.allow(s, &mut self.set);
+                }
+                self.send(ask);
+            }
             Some(Err(())) => self.edit = None,
             None => {}
         }
@@ -435,6 +451,16 @@ impl Window {
         if ctx.input(|i| i.viewport().close_requested()) && self.sort.running() && self.quitting.is_none() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.ask_quit = true;
+        }
+        // книги, которые исправляются прямо сейчас, тоже дописываются до конца
+        let busy = self.edit.as_ref().is_some_and(|e| e.busy);
+        if busy && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_later = true;
+        }
+        if self.close_later && !busy {
+            self.close_later = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if self.ask_quit {
             let text = t("Сортировка ещё идёт. Остановить и выйти?", "Sorting is still running. Stop it and exit?");

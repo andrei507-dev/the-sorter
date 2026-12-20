@@ -7,7 +7,7 @@ use eframe::egui::{self, Align, FontFamily, Key, Label, Panel, RichText, ScrollA
 use egui_extras::{Column, TableBuilder};
 use fb2sorter::genres::shown;
 use fb2sorter::index::Entry;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// Что просят сделать с выбранной книгой.
 #[derive(Clone, Copy, PartialEq)]
@@ -32,6 +32,8 @@ pub struct BookList {
     id: &'static str,
     pub books: Vec<Entry>,
     pub selected: Option<usize>,
+    marked: BTreeSet<usize>, // выбранные вместе с текущей: Ctrl, Shift
+    anchor: usize,           // от какой строки тянется выбор с Shift
     pub status: String,
     scroll_to: Option<usize>,
     pub find: Option<String>, // какую книгу выбрать, когда список обновится
@@ -40,7 +42,7 @@ pub struct BookList {
 
 impl BookList {
     pub fn new(id: &'static str) -> Self {
-        BookList { id, books: Vec::new(), selected: None, status: String::new(), scroll_to: None, find: None, sorted: None }
+        BookList { id, books: Vec::new(), selected: None, marked: BTreeSet::new(), anchor: 0, status: String::new(), scroll_to: None, find: None, sorted: None }
     }
 
     pub fn show(&mut self, books: Vec<Entry>) {
@@ -48,17 +50,50 @@ impl BookList {
         self.sorted = None;
         self.to_start();
         if let Some(i) = self.find.as_ref().and_then(|p| self.books.iter().position(|b| b.path == *p)) {
-            (self.selected, self.scroll_to) = (Some(i), Some(i));
+            (self.selected, self.scroll_to, self.anchor) = (Some(i), Some(i), i);
         }
     }
 
     fn to_start(&mut self) {
         self.selected = (!self.books.is_empty()).then_some(0);
+        self.marked.clear();
+        self.anchor = 0;
         self.scroll_to = self.selected;
     }
 
     pub fn current(&self) -> Option<&Entry> {
         self.books.get(self.selected?)
+    }
+
+    /// Все выбранные книги: одна или несколько.
+    pub fn chosen(&self) -> Vec<Entry> {
+        if self.marked.is_empty() {
+            return self.current().cloned().into_iter().collect();
+        }
+        self.marked.iter().filter_map(|i| self.books.get(*i)).cloned().collect()
+    }
+
+    /// Щелчок по строке: просто, с Ctrl или с Shift.
+    pub fn pick(&mut self, i: usize, ctrl: bool, shift: bool) {
+        if shift {
+            let (a, b) = (self.anchor.min(i), self.anchor.max(i));
+            self.marked = (a..=b).collect();
+        } else if ctrl {
+            if self.marked.is_empty() {
+                self.marked.extend(self.selected);
+            }
+            if !self.marked.remove(&i) {
+                self.marked.insert(i);
+            }
+            self.anchor = i;
+        } else {
+            self.marked.clear();
+            self.anchor = i;
+        }
+        self.selected = Some(i);
+        if self.marked.len() == 1 {
+            self.selected = self.marked.pop_first(); // осталась одна книга, это обычный выбор
+        }
     }
 
     /// Щелчок по заголовку: сортировка, повторный щелчок — в обратном порядке.
@@ -87,7 +122,11 @@ impl BookList {
         Panel::bottom(self.id.to_string() + "-buttons").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(&self.status);
+                if self.marked.is_empty() {
+                    ui.label(&self.status);
+                } else {
+                    ui.label(tr!("Выбрано книг: {}", "Books selected: {}", self.marked.len()));
+                }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let book = self.current();
                     if ui.add_enabled(book.is_some(), egui::Button::new(t("Показать в папке", "Show in folder"))).clicked() {
@@ -179,7 +218,7 @@ impl BookList {
                 body.rows(height, self.books.len(), |mut row| {
                     let i = row.index();
                     let b = &self.books[i];
-                    row.set_selected(self.selected == Some(i));
+                    row.set_selected(if self.marked.is_empty() { self.selected == Some(i) } else { self.marked.contains(&i) });
                     let fav = favs.contains(&b.path);
                     let star = if fav { "★" } else { "" };
                     let pages = b.pages.map_or(String::new(), |p| format!("~{p}"));
@@ -190,7 +229,8 @@ impl BookList {
                         });
                     }
                     let r = row.response();
-                    if r.clicked() || r.secondary_clicked() {
+                    // правая кнопка на одной из выбранных книг выбор не сбрасывает
+                    if r.clicked() || (r.secondary_clicked() && !self.marked.contains(&i)) {
                         pick = Some(i);
                     }
                     if r.double_clicked() {
@@ -211,8 +251,9 @@ impl BookList {
                     });
                 });
             });
-        if pick.is_some() {
-            self.selected = pick;
+        if let Some(i) = pick {
+            let keys = ui.input(|i| i.modifiers);
+            self.pick(i, keys.command, keys.shift);
         }
         if let Some(c) = sort {
             self.sort_by(c, favs);
@@ -224,14 +265,18 @@ impl BookList {
     fn keys(&mut self, ctx: &egui::Context) -> Option<Action> {
         let now = self.selected?;
         let typing = ctx.memory(|m| m.focused().is_some());
-        let (step, enter, insert) = ctx.input(|i| {
+        let (step, enter, insert, all, shift) = ctx.input(|i| {
             let k = |key, n: isize| i.num_presses(key) as isize * n;
             let step = k(Key::ArrowDown, 1) + k(Key::ArrowUp, -1) + k(Key::PageDown, 15) + k(Key::PageUp, -15);
-            (step, i.key_pressed(Key::Enter), i.key_pressed(Key::Insert) && i.modifiers.is_none())
+            (step, i.key_pressed(Key::Enter), i.key_pressed(Key::Insert) && i.modifiers.is_none(), i.modifiers.command && i.key_pressed(Key::A), i.modifiers.shift)
         });
         if step != 0 {
             let new = now.saturating_add_signed(step).min(self.books.len() - 1);
-            (self.selected, self.scroll_to) = (Some(new), Some(new));
+            self.pick(new, false, shift && !typing);
+            self.scroll_to = Some(new);
+        }
+        if all && !typing && self.books.len() > 1 {
+            self.marked = (0..self.books.len()).collect();
         }
         match () {
             _ if enter && !typing => Some(Action::Open),
@@ -247,4 +292,31 @@ fn edit_name() -> &'static str {
 
 fn fav_name(fav: bool) -> &'static str {
     if fav { t("★ Убрать из избранного", "★ Remove from favorites") } else { t("☆ В избранное", "☆ Add to favorites") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_several() {
+        let mut l = BookList::new("test");
+        l.show((0..6).map(|i| Entry { path: i.to_string(), ..Default::default() }).collect());
+        let paths = |l: &BookList| l.chosen().iter().map(|b| b.path.clone()).collect::<String>();
+        assert_eq!(paths(&l), "0");
+        l.pick(1, false, false);
+        l.pick(4, false, true);
+        assert_eq!(paths(&l), "1234");
+        l.pick(2, false, true); // выбор тянется от первой строки
+        assert_eq!(paths(&l), "12");
+        l.pick(5, true, false);
+        assert_eq!(paths(&l), "125");
+        l.pick(1, true, false);
+        l.pick(5, true, false); // осталась одна
+        assert_eq!((paths(&l).as_str(), l.marked.len(), l.selected), ("2", 0, Some(2)));
+        l.pick(3, true, false); // с Ctrl прежняя книга остаётся
+        assert_eq!(paths(&l), "23");
+        l.pick(0, false, false);
+        assert_eq!(paths(&l), "0");
+    }
 }

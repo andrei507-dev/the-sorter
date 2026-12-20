@@ -200,13 +200,12 @@ fn store(ix: &mut Index, path: &str, dest: &Path, raw: &[u8], new: &[u8], edit: 
 
 /// Исправляет книгу библиотеки. Возвращает её новый путь внутри библиотеки.
 pub fn apply(ix: &mut Index, path: &str, change: &Change) -> Result<String> {
-    if let Some(s) = &change.section {
-        if genres::code(s).is_none() {
-            return fail("такого жанра нет", "there is no such genre");
-        }
+    let mut change = change.clone();
+    if let Some(s) = &mut change.section {
+        *s = genres::find_or_new(s)?.to_string(); // новый жанр появляется вместе с первой книгой
     }
     let raw = std::fs::read(ix.library().join(path))?;
-    let new = patch(&raw, change)?;
+    let new = patch(&raw, &change)?;
     let (Some(old_book), Some(new_book)) = (fb2::parse(&raw), fb2::parse(&new)) else {
         return fail("у книги нет описания, исправить его нельзя", "the book has no description to edit");
     };
@@ -220,8 +219,8 @@ pub fn apply(ix: &mut Index, path: &str, change: &Change) -> Result<String> {
             home: path.to_string(),
         },
     };
-    edit.change.year = change.year.clone().or(edit.change.year);
-    edit.change.section = change.section.clone().or(edit.change.section);
+    edit.change.year = change.year.or(edit.change.year);
+    edit.change.section = change.section.or(edit.change.section);
     store(ix, path, &dest, &raw, &new, Some(&edit))
 }
 

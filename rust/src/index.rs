@@ -2,7 +2,7 @@
 //! В нём список книг для поиска и «Избранное».
 
 use crate::edit::{Change, Edit};
-use crate::{fb2, names, text};
+use crate::{fb2, genres, names, text};
 use rayon::prelude::*;
 use rusqlite::{functions::FunctionFlags, params, Connection, OptionalExtension, Row, ToSql};
 use std::collections::{HashMap, HashSet};
@@ -144,6 +144,19 @@ pub struct Updated {
     pub removed: usize, // исчезнувших убрано
 }
 
+/// Узнаёт свои жанры библиотеки, не открывая её для работы. Индекса ещё нет — своих жанров тоже нет.
+pub fn own_genres(library: &Path) {
+    let read = || -> rusqlite::Result<Vec<String>> {
+        let db = Connection::open_with_flags(library.join(INDEX_NAME), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        sections_of(&db)
+    };
+    genres::set_own(read().unwrap_or_default().iter().map(|s| s.as_str()));
+}
+
+fn sections_of(db: &Connection) -> rusqlite::Result<Vec<String>> {
+    db.prepare("SELECT DISTINCT section FROM books WHERE section != ''")?.query_map([], |r| r.get(0))?.collect()
+}
+
 pub struct Index {
     library: PathBuf,
     db: Connection,
@@ -178,6 +191,12 @@ impl Index {
             Ok(letter(&c.get::<Option<String>>(0)?.unwrap_or_default()))
         })?;
         Ok(Index { library: library.to_path_buf(), db })
+    }
+
+    /// Свои жанры этой библиотеки попадают в общий список.
+    pub fn load_genres(&self) -> Result<()> {
+        genres::set_own(sections_of(&self.db)?.iter().map(|s| s.as_str()));
+        Ok(())
     }
 
     pub fn library(&self) -> &Path {

@@ -1,7 +1,7 @@
 //! Снимок окна для проверки без мышки:
 //! --shot файл.bmp [--tab sort|favorites] [--query слова] [--genre жанр] [--series серия] [--look dark|light|usual] [--accent amber]
 //! [--start] начать сортировку, [--dry] пробный прогон, [--stop-after секунд] остановить, [--wait секунд] ждать до снимка,
-//! [--lang en] язык, [--help-page] открыть справку, [--edit] открыть «Исправить», [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
+//! [--lang en] язык, [--help-page] открыть справку, [--mark строк] выбрать несколько книг, [--edit] открыть «Исправить», [--new-genre название], [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
 
 use fb2sorter::lang::t;
 use crate::colors::Colors;
@@ -80,8 +80,16 @@ impl Window {
             Tab::Favorites => self.fav_list.status.is_empty(),
             Tab::Sort => false,
         };
-        if !busy && std::mem::take(&mut self.edit_shot) {
+        let ready = self.shot.as_ref().is_some_and(|s| Instant::now() >= s.ready);
+        if !busy && ready && std::mem::take(&mut self.edit_shot) {
+            let args: Vec<String> = std::env::args().collect();
+            if let Some(n) = args.iter().position(|a| a == "--mark").and_then(|i| args.get(i + 1)?.parse().ok()) {
+                self.search.list.pick(n, false, true);
+            }
             self.act(crate::list::Action::Edit, self.search.list.current().cloned());
+            if let (Some(d), Some(i)) = (&mut self.edit, args.iter().position(|a| a == "--new-genre")) {
+                d.new_genre = args.get(i + 1).cloned();
+            }
         }
         let Some(shot) = &mut self.shot else { return };
         ctx.request_repaint();

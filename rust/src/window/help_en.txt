@@ -151,6 +151,8 @@ Select a book and press “Edit…”. Type the year as four digits, pick a genr
 - The year and genre are written into the book file in the library. The program does not touch the originals.
 - The file gets a new name with the year and moves to the folder of the chosen genre. The Favorites mark stays.
 - The old version does not come back when you sort again: the program remembers that you edited the book.
+- The genre you need is missing? Choose “New genre…” in the genre list and type a name, for example “Sports”. A folder with this name appears in the library, and you can pick the genre for other books. When no books are left in it, it disappears from the list by itself.
+- You can edit several books at once, up to 1000. Click them while holding Ctrl, or click the first one and then the last one with Shift. Ctrl+A selects the whole list. Then press “Edit…”.
 - To cancel your edits, open “Edit…” again and press “Restore original”. The book becomes exactly what it was.
 - Books cannot be edited while sorting or updating the index is running, please wait until it finishes.
 
