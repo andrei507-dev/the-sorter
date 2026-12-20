@@ -1,5 +1,6 @@
 //! Общая часть: ею пользуются и командная строка (main.rs), и окно (window.rs).
 
+pub mod edit;
 pub mod entities;
 pub mod fb2;
 pub mod genres;

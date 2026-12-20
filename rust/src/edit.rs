@@ -1,0 +1,355 @@
+//! Исправление книги в библиотеке: год и жанр вписываются в сам файл fb2.
+//! Меняются только нужные байты описания, остальная книга остаётся такой же до последнего знака.
+
+use crate::fb2::{self, Book};
+use crate::index::{self, Index};
+use crate::lang::t;
+use crate::{genres, names, sorting};
+use regex::bytes::Regex;
+use sha1::{Digest, Sha1};
+use std::io;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+type Result<T> = index::Result<T>;
+
+/// Что исправить. None — оставить как есть.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Change {
+    pub year: Option<String>,
+    pub section: Option<String>, // жанр, то есть раздел библиотеки
+}
+
+/// Запись об исправленной книге: по ней книгу можно вернуть, а сортировка узнаёт её исходник.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edit {
+    pub change: Change,
+    pub before: Vec<u8>, // описание книги до первого исправления
+    pub digest: Vec<u8>, // отпечаток файла до исправления
+    pub home: String,    // где книга лежала
+}
+
+// (?-u): образцы ищут прямо в байтах, кодировка книги не важна
+static INFO: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s-u)<((?:\w+:)?)title-info\b[^>]*>(.*?)</(?:\w+:)?title-info>").unwrap());
+static GENRE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s-u)<(?:\w+:)?genre\b[^>]*>.*?</(?:\w+:)?genre>").unwrap());
+static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s-u)<(?:\w+:)?date\b(?:[^>]*/>|[^>]*>.*?</(?:\w+:)?date>)").unwrap());
+/// После чего в описании по правилам fb2 стоит дата.
+static BEFORE_DATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s-u)</(?:\w+:)?(?:book-title|annotation|keywords)>|<(?:\w+:)?keywords\b[^>]*/>").unwrap());
+
+fn fail<T>(ru: &'static str, en: &'static str) -> Result<T> {
+    Err(t(ru, en).into())
+}
+
+/// Где в файле описание книги и с какой приставкой записаны теги («fb:» или пусто).
+fn info(raw: &[u8]) -> Option<(Range<usize>, String)> {
+    let c = INFO.captures(&raw[..raw.len().min(fb2::HEAD_LIMIT)])?;
+    Some((c.get(2)?.range(), String::from_utf8_lossy(&c[1]).into_owned()))
+}
+
+fn splice(raw: &[u8], at: Range<usize>, new: &[u8]) -> Vec<u8> {
+    [&raw[..at.start], new, &raw[at.end..]].concat()
+}
+
+/// Возвращает книге прежнее описание.
+pub fn restore(raw: &[u8], before: &[u8]) -> Option<Vec<u8>> {
+    Some(splice(raw, info(raw)?.0, before))
+}
+
+/// Описание книги, каким его надо запомнить до исправления.
+pub fn description(raw: &[u8]) -> Option<Vec<u8>> {
+    Some(raw[info(raw)?.0].to_vec())
+}
+
+fn set_year(desc: &[u8], tag: &str, year: &str) -> Vec<u8> {
+    let date = format!("<{tag}date>{year}</{tag}date>").into_bytes();
+    if let Some(m) = DATE.find(desc) {
+        return splice(desc, m.range(), &date);
+    }
+    let at = BEFORE_DATE.find_iter(desc).last().map_or(desc.len(), |m| m.end());
+    splice(desc, at..at, &date)
+}
+
+/// Выбранный жанр становится первым, а коды прежнего раздела убираются. Остальные жанры книги остаются.
+fn set_genre(desc: &[u8], tag: &str, codes: &[String], section: &str) -> Option<Vec<u8>> {
+    let places: Vec<Range<usize>> = GENRE.find_iter(desc).map(|m| m.range()).collect();
+    if places.len() != codes.len() {
+        return None;
+    }
+    let group = |c: &String| genres::group(std::slice::from_ref(c));
+    let old = genres::group(codes);
+    let ready = codes.iter().position(|c| group(c) == section); // такой жанр у книги уже есть, но не первый
+    let first = match ready {
+        Some(i) => desc[places[i].clone()].to_vec(),
+        None => format!("<{tag}genre>{}</{tag}genre>", genres::code(section)?).into_bytes(),
+    };
+    let known = old != genres::OTHER_GENRE && old != genres::NO_GENRE;
+    let start = places.first().map_or(0, |p| p.start);
+    let mut out = [&desc[..start], &first].concat();
+    let mut at = start;
+    for (i, place) in places.iter().enumerate() {
+        out.extend_from_slice(&desc[at..place.start]);
+        if ready != Some(i) && !(known && group(&codes[i]) == old) {
+            out.extend_from_slice(&desc[place.clone()]);
+        }
+        at = place.end;
+    }
+    out.extend_from_slice(&desc[at..]);
+    Some(out)
+}
+
+/// Вписывает год и жанр. Ошибка, если после правки книга читается не так, как задумано.
+pub fn patch(raw: &[u8], change: &Change) -> Result<Vec<u8>> {
+    let (Some(old), Some((at, tag))) = (fb2::parse(raw), info(raw)) else {
+        return fail("у книги нет описания, исправить его нельзя", "the book has no description to edit");
+    };
+    if change.year.as_ref().is_some_and(|y| y.len() != 4 || !y.bytes().all(|b| b.is_ascii_digit())) {
+        return fail("год нужно записать четырьмя цифрами", "the year must be four digits");
+    }
+    let mut desc = raw[at.clone()].to_vec();
+    if let Some(y) = &change.year {
+        desc = set_year(&desc, &tag, y);
+    }
+    if let Some(s) = change.section.as_ref().filter(|s| genres::group(&old.genres) != s.as_str()) {
+        desc = match set_genre(&desc, &tag, &old.genres, s) {
+            Some(d) => d,
+            None => return fail("не удалось вписать жанр в эту книгу", "could not write the genre into this book"),
+        };
+    }
+    let new = splice(raw, at, &desc);
+    // проверяем: изменилось только то, что просили
+    let Some(got) = fb2::parse(&new) else { return fail("не удалось исправить описание", "could not edit the description") };
+    let right = change.year.as_ref().is_none_or(|y| got.year == *y)
+        && change.section.as_ref().is_none_or(|s| genres::group(&got.genres) == s.as_str());
+    let rest = Book { year: old.year.clone(), genres: old.genres.clone(), ..got.clone() } == old;
+    if !right || !rest || (change.year.is_none() && got.year != old.year) || (change.section.is_none() && got.genres != old.genres) {
+        return fail("не удалось исправить описание, книга оставлена как была", "could not edit the description, the book is left as it was");
+    }
+    Ok(new)
+}
+
+fn lower(p: &Path) -> String {
+    p.to_string_lossy().to_lowercase()
+}
+
+fn taken(root: &Path, p: &Path, now: &Path) -> bool {
+    lower(p) != lower(now) && root.join(p).exists()
+}
+
+/// Свободное имя: само p, имена другого издания, потом « 2», « 3»…
+fn free(root: &Path, p: PathBuf, now: &Path, book: Option<&Book>) -> PathBuf {
+    if !taken(root, &p, now) {
+        return p;
+    }
+    if let Some(x) = names::edition_names(&p, book).into_iter().find(|x| !taken(root, x, now)) {
+        return x;
+    }
+    let file = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let numbers = (2..).map(|n| p.with_file_name(format!("{} {n}.fb2", names::stem(&file))));
+    numbers.into_iter().find(|x| !taken(root, x, now)).unwrap_or(p)
+}
+
+/// Куда переедет книга. Имя, которое дали вы сами, и прежняя папка без нужды не меняются.
+fn destination(root: &Path, now: &Path, old: &Book, new: &Book, section: Option<&str>) -> PathBuf {
+    let file = now.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let usual = !old.title.is_empty() && names::usual_file(old, &file).to_lowercase() == file.to_lowercase();
+    let name = if usual { names::usual_file(new, &file) } else { file };
+    let folder = match section {
+        Some(s) => names::folder(s, new),
+        None => now.parent().unwrap_or(Path::new("")).to_path_buf(),
+    };
+    free(root, folder.join(name), now, Some(new))
+}
+
+/// Кладёт новые байты и переносит файл. Если что-то не вышло, книга остаётся прежней.
+fn store(ix: &mut Index, path: &str, dest: &Path, raw: &[u8], new: &[u8], edit: Option<&Edit>) -> Result<String> {
+    let root = ix.library().to_path_buf();
+    let (from, to) = (root.join(path), root.join(dest));
+    let to_name = dest.to_string_lossy().into_owned();
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    sorting::write_book(&from, new)?;
+    let moved = ix.moved(path, &to_name, &from, edit, || if from == to { Ok(()) } else { std::fs::rename(&from, &to) });
+    if let Err(e) = moved {
+        if !from.exists() && to.exists() {
+            std::fs::rename(&to, &from)?;
+        }
+        sorting::write_book(&from, raw)?;
+        return Err(e);
+    }
+    // списки серий лежат рядом с книгами; их неудача книгу не портит
+    let series: Vec<String> = [raw, new].iter().filter_map(|r| fb2::parse(r)).map(|b| b.series).filter(|s| !s.is_empty()).collect();
+    let (old_dir, new_dir) = (from.parent().unwrap_or(&root), to.parent().unwrap_or(&root));
+    if let Some(s) = series.first() {
+        let _ = sorting::renew_series(new_dir, s);
+        if lower(old_dir) != lower(new_dir) {
+            let _ = sorting::renew_series(old_dir, s);
+        }
+    }
+    // пустые папки автора и буквы больше не нужны; непустую папку Windows удалить не даст
+    let mut dir = old_dir;
+    while dir != root && std::fs::remove_dir(dir).is_ok() {
+        let Some(up) = dir.parent() else { break };
+        dir = up;
+    }
+    Ok(to_name)
+}
+
+/// Исправляет книгу библиотеки. Возвращает её новый путь внутри библиотеки.
+pub fn apply(ix: &mut Index, path: &str, change: &Change) -> Result<String> {
+    if let Some(s) = &change.section {
+        if genres::code(s).is_none() {
+            return fail("такого жанра нет", "there is no such genre");
+        }
+    }
+    let raw = std::fs::read(ix.library().join(path))?;
+    let new = patch(&raw, change)?;
+    let (Some(old_book), Some(new_book)) = (fb2::parse(&raw), fb2::parse(&new)) else {
+        return fail("у книги нет описания, исправить его нельзя", "the book has no description to edit");
+    };
+    let dest = destination(ix.library(), Path::new(path), &old_book, &new_book, change.section.as_deref());
+    let mut edit = match ix.edit(path)? {
+        Some(e) => e, // книгу уже исправляли: помним самое первое состояние
+        None => Edit {
+            change: Change::default(),
+            before: description(&raw).unwrap_or_default(),
+            digest: Sha1::digest(&raw).to_vec(),
+            home: path.to_string(),
+        },
+    };
+    edit.change.year = change.year.clone().or(edit.change.year);
+    edit.change.section = change.section.clone().or(edit.change.section);
+    store(ix, path, &dest, &raw, &new, Some(&edit))
+}
+
+/// Возвращает книгу такой, какой она была до исправлений, и на прежнее место.
+pub fn undo(ix: &mut Index, path: &str) -> Result<String> {
+    let Some(edit) = ix.edit(path)? else { return fail("эту книгу не исправляли", "this book was not edited") };
+    let raw = std::fs::read(ix.library().join(path))?;
+    let Some(new) = restore(&raw, &edit.before).filter(|n| Sha1::digest(n).as_slice() == edit.digest) else {
+        return fail("файл книги с тех пор изменился, вернуть прежний вариант нельзя", "the book file has changed since, it cannot be restored");
+    };
+    let dest = free(ix.library(), PathBuf::from(&edit.home), Path::new(path), fb2::parse(&new).as_ref());
+    store(ix, path, &dest, &raw, &new, None)
+}
+
+/// Лучший вариант исправленной книги: вписывает в него те же исправления, если их можно повторить.
+pub fn repeat(old: &[u8], better: &[u8], edit: &Edit) -> Option<(Vec<u8>, Edit)> {
+    let now = fb2::parse(old)?;
+    let same = edit.change.year.as_ref().is_none_or(|y| now.year == *y)
+        && edit.change.section.as_ref().is_none_or(|s| genres::group(&now.genres) == s.as_str());
+    if !same {
+        return None; // в библиотеке уже другой файл
+    }
+    let new = patch(better, &edit.change).ok()?;
+    let edit = Edit { before: description(better)?, digest: Sha1::digest(better).to_vec(), ..edit.clone() };
+    Some((new, edit))
+}
+
+/// Можно ли исправить файл: есть ли у него описание.
+pub fn editable(path: &Path) -> io::Result<bool> {
+    Ok(info(&sorting::read_head(path)?).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::Source;
+
+    fn book(author: &str, title: &str, genres: &str, rest: &str, text: &str) -> Vec<u8> {
+        let s = format!(
+            "<?xml version=\"1.0\" encoding=\"windows-1251\"?><FictionBook><description><title-info>{genres}\
+             <author><last-name>{author}</last-name></author><book-title>{title}</book-title>{rest}<lang>ru</lang>\
+             <sequence name=\"Цикл\" number=\"1\"/></title-info></description><body>{text}</body></FictionBook>"
+        );
+        encoding_rs::WINDOWS_1251.encode(&s).0.into_owned()
+    }
+
+    fn change(year: &str, section: &str) -> Change {
+        let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
+        Change { year: some(year), section: some(section) }
+    }
+
+    #[test]
+    fn writes_year_and_genre() {
+        for date in ["", "<date/>", "<date value=\"1999-01-01\">1999</date>", "<date></date>"] {
+            for (genres, left) in [
+                ("", vec!["prose"]),
+                ("<genre>sf</genre>", vec!["prose"]),
+                ("<genre>sf</genre>\n<genre match=\"50\">prose_classic</genre><genre>humor</genre>", vec!["prose_classic", "humor"]),
+                ("<genre>странный</genre>", vec!["prose", "странный"]),
+            ] {
+                let raw = book("Лем", "Солярис", genres, date, "<p>а</p>");
+                let new = patch(&raw, &change("1961", "Проза")).unwrap();
+                let b = fb2::parse(&new).unwrap();
+                assert_eq!((b.year.as_str(), b.genres, b.title.as_str()), ("1961", left.iter().map(|s| s.to_string()).collect(), "Солярис"));
+                assert_eq!(restore(&new, &description(&raw).unwrap()).unwrap(), raw);
+            }
+        }
+        let raw = book("Лем", "Солярис", "", "", "");
+        assert!(patch(&raw, &change("61", "")).is_err());
+        assert!(patch(b"<FictionBook></FictionBook>", &change("1961", "")).is_err());
+    }
+
+    #[test]
+    fn moves_remembers_and_returns() {
+        let dir = std::env::temp_dir().join(format!("sorter-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (src, lib) = (dir.join("src"), dir.join("lib"));
+        std::fs::create_dir_all(&src).unwrap();
+        let text = |n: usize| (0..n).map(|i| format!("<p>слово{i} ещё</p>")).collect::<String>();
+        let one = book("Лем", "Солярис", "<genre>sf</genre>", "", &text(400));
+        std::fs::write(src.join("1.fb2"), &one).unwrap();
+        std::fs::write(src.join("2.fb2"), book("Лем", "Эдем", "<genre>sf</genre>", "", &text(300))).unwrap();
+        let sort = || {
+            let mut s = Source::new(&src);
+            s.scan(&|_| {}, &|| false).unwrap();
+            let opt = sorting::Options { dry_run: false, min_pages: 0, sections: None };
+            sorting::run(&s, &lib, &opt, &|_, _| {}, &|_, _, _| {}, &|_, _| {}, &|| false).unwrap().0
+        };
+        assert_eq!(sort().copied, 2);
+        let open = || {
+            let mut ix = Index::open(&lib).unwrap();
+            ix.update(&|_, _| {}, &|| false).unwrap();
+            ix
+        };
+        let mut ix = open();
+        let home = r"Фантастика\Л\Лем\Солярис.fb2";
+        ix.toggle_fav(home).unwrap();
+        assert!(lib.join(r"Фантастика\Л\Лем\Серия Цикл.txt").exists());
+
+        let new = apply(&mut ix, home, &change("1961", "Проза")).unwrap();
+        assert_eq!(new, r"Проза\Л\Лем\Солярис 1961.fb2");
+        assert!(!lib.join(home).exists() && lib.join(&new).exists());
+        assert!(!lib.join(r"Фантастика\Л\Лем\Серия Цикл.txt").exists()); // в серии осталась одна книга
+        assert_eq!(ix.favorites().unwrap()[0].path, new);
+        assert_eq!(ix.favorites().unwrap()[0].section, "Проза");
+        let same = ix.update(&|_, _| {}, &|| false).unwrap();
+        assert_eq!((same.read, same.removed), (0, 0)); // индекс уже верен
+
+        // прежний исходник не возвращается второй книгой
+        drop(ix);
+        let s = sort();
+        assert_eq!((s.copied, s.replaced, s.already), (0, 0, 2));
+
+        // лучший вариант с картинкой заменяет книгу, но исправления остаются
+        let better = [&one[..one.len() - 14], b"<binary id=\"1\">AAAA</binary></FictionBook>"].concat();
+        std::fs::write(src.join("3.fb2"), &better).unwrap();
+        assert_eq!(sort().replaced, 1);
+        let b = fb2::parse(&std::fs::read(lib.join(&new)).unwrap()).unwrap();
+        assert_eq!((b.year.as_str(), genres::group(&b.genres)), ("1961", "Проза"));
+        assert_eq!(sort().copied, 0);
+
+        let mut ix = open();
+        assert_eq!(undo(&mut ix, &new).unwrap(), home);
+        assert_eq!(std::fs::read(lib.join(home)).unwrap(), better);
+        assert!(!lib.join("Проза").exists());
+        assert_eq!(ix.favorites().unwrap()[0].path, home);
+        assert!(ix.edited().unwrap().is_empty());
+        drop(ix);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

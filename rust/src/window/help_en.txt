@@ -140,10 +140,19 @@ The lists on the Search and Favorites tabs work the same way.
 - A double click, Enter or the “Open book” button opens it in your fb2 reader.
 - “Show in folder” opens Explorer at this file.
 - Click a column header to sort the list, and click again to reverse the order.
+- “Edit…” opens a dialog where you can change the year and genre of the book.
 - The right mouse button opens a menu with the same actions.
 - The up and down arrows, PageUp and PageDown move through the list.
 
 The number of pages is approximate, so it is marked with ~.
+
+# Editing the year or genre
+Select a book and press “Edit…”. Type the year as four digits, pick a genre and press “Save”.
+- The year and genre are written into the book file in the library. The program does not touch the originals.
+- The file gets a new name with the year and moves to the folder of the chosen genre. The Favorites mark stays.
+- The old version does not come back when you sort again: the program remembers that you edited the book.
+- To cancel your edits, open “Edit…” again and press “Restore original”. The book becomes exactly what it was.
+- Books cannot be edited while sorting or updating the index is running, please wait until it finishes.
 
 # Index
 To search quickly, the program keeps the list of books in a separate file, the index. It is updated automatically: right after sorting, and when the program opens the library. The progress is shown at the bottom right on any tab, and you can use the program meanwhile. Use the “Update index” button at the bottom right if you added or removed files in the library folder yourself while the program was open.

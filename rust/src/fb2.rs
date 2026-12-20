@@ -189,9 +189,18 @@ fn tag(pattern: &Regex, text: &str) -> String {
     clean(find(pattern, text))
 }
 
+/// Начало файла. Режем перед тегом: разрезанная пополам буква сбила бы кодировку всей книги.
+fn head(raw: &[u8]) -> &[u8] {
+    if raw.len() < HEAD_LIMIT {
+        return raw;
+    }
+    let head = &raw[..HEAD_LIMIT];
+    head.iter().rposition(|b| *b == b'<').map_or(head, |i| &head[..i])
+}
+
 /// Разбирает книгу. Option значит «может и не быть»: None, если в файле нет описания.
 pub fn parse(raw: &[u8]) -> Option<Book> {
-    let text = decode(&raw[..raw.len().min(HEAD_LIMIT)]);
+    let text = decode(head(raw));
     let info = TITLE_INFO.captures(&text)?.get(1)?.as_str(); // «?» — если не нашлось, сразу вернуть None
 
     let mut authors = Vec::new();
@@ -300,6 +309,16 @@ mod tests {
             assert_eq!(unescape(from), to);
         }
         assert_eq!(strip_tags("а<b>б</b> <> <в", "-"), "а-б- <> <в");
+    }
+
+    #[test]
+    fn long_book_keeps_encoding() {
+        // без буквы «И» windows-1251 подошла бы к любым байтам
+        for shift in 0..2 {
+            let text = format!("{}<p>{}</p>", "a".repeat(shift), "я".repeat(HEAD_LIMIT));
+            let raw = format!("<FictionBook><title-info><book-title>Собор</book-title></title-info><body>{text}</body></FictionBook>");
+            assert_eq!(parse(raw.as_bytes()).unwrap().title, "Собор");
+        }
     }
 
     #[test]

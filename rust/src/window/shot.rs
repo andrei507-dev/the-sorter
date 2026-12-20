@@ -1,7 +1,7 @@
 //! Снимок окна для проверки без мышки:
 //! --shot файл.bmp [--tab sort|favorites] [--query слова] [--genre жанр] [--series серия] [--look dark|light|usual] [--accent amber]
 //! [--start] начать сортировку, [--dry] пробный прогон, [--stop-after секунд] остановить, [--wait секунд] ждать до снимка,
-//! [--lang en] язык, [--help-page] открыть справку, [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
+//! [--lang en] язык, [--help-page] открыть справку, [--edit] открыть «Исправить», [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
 
 use fb2sorter::lang::t;
 use crate::colors::Colors;
@@ -52,6 +52,7 @@ impl Window {
             ctx.set_embed_viewports(!args.iter().any(|a| a == "--apart")); // на снимок попадает только главное окно
             self.help.show_topic(ctx, t("Поиск", "Search"));
         }
+        self.edit_shot = args.iter().any(|a| a == "--edit");
         self.menu_shot = args.iter().any(|a| a == "--menu");
         if args.iter().any(|a| a == "--colors") {
             self.colors = Some(Colors::new(&self.set));
@@ -79,6 +80,9 @@ impl Window {
             Tab::Favorites => self.fav_list.status.is_empty(),
             Tab::Sort => false,
         };
+        if !busy && std::mem::take(&mut self.edit_shot) {
+            self.act(crate::list::Action::Edit, self.search.list.current().cloned());
+        }
         let Some(shot) = &mut self.shot else { return };
         ctx.request_repaint();
         if shot.stop_at.is_some_and(|t| Instant::now() > t) {

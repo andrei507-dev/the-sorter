@@ -97,17 +97,27 @@ pub fn section_of(book: Option<&Book>) -> &'static str {
 /// Путь книги внутри библиотеки.
 pub fn target_path(book: Option<&Book>, src_name: &str) -> PathBuf {
     let section = section_of(book);
-    let mut p = PathBuf::from(safe_name(section, 80));
     let Some(b) = book else {
-        return p.join(safe_name(file_name(src_name), 80));
+        return PathBuf::from(safe_name(section, 80)).join(safe_name(file_name(src_name), 80));
     };
+    folder(section, b).join(usual_file(b, src_name))
+}
+
+/// Папка книги в разделе: буква и автор.
+pub fn folder(section: &str, b: &Book) -> PathBuf {
+    let mut p = PathBuf::from(safe_name(section, 80));
     let author = author_of(b); // книги соавторов кладём к первому автору
     if section != FOREIGN && section != CHECK {
         p.push(letter_of(author));
     }
     p.push(safe_name(author, 80));
+    p
+}
+
+/// Обычное имя файла: название и год.
+pub fn usual_file(b: &Book, src_name: &str) -> String {
     let title = if b.title.is_empty() { stem(src_name) } else { &b.title };
-    p.join(book_name(title, &[&b.year]) + ".fb2")
+    book_name(title, &[&b.year]) + ".fb2"
 }
 
 /// Имя файла: длинное название укорачивается, а год и издательство в конце остаются.

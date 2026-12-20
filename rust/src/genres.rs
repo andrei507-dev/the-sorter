@@ -99,6 +99,34 @@ pub fn group(codes: &[String]) -> &'static str {
     OTHER_GENRE
 }
 
+/// Какой код вписать в книгу, если для неё выбрали этот раздел.
+const CODES: &[(&str, &str)] = &[
+    ("Бизнес и экономика", "economics"),
+    ("Военное дело", "military"),
+    ("Детективы и триллеры", "detective"),
+    ("Детская литература", "children"),
+    ("Документальная литература", "nonfiction"),
+    ("Дом и семья", "home"),
+    ("Искусство", "design"),
+    ("Компьютеры и интернет", "computers"),
+    ("Любовные романы", "love"),
+    ("Наука и образование", "science"),
+    ("Поэзия и драматургия", "poetry"),
+    ("Приключения", "adventure"),
+    ("Проза", "prose"),
+    ("Религия и эзотерика", "religion"),
+    ("Справочная литература", "reference"),
+    ("Старинная литература", "antique"),
+    ("Ужасы и мистика", "sf_horror"),
+    ("Фантастика", "sf"),
+    ("Фанфики", "fanfiction"),
+    ("Юмор", "humor"),
+];
+
+pub fn code(section: &str) -> Option<&'static str> {
+    CODES.iter().find(|(s, _)| *s == section).map(|(_, c)| *c)
+}
+
 /// Все жанры по алфавиту, без повторов.
 pub fn all() -> Vec<&'static str> {
     let mut v: Vec<_> = EXACT.iter().chain(PREFIX).map(|(_, g)| *g).collect();
@@ -144,6 +172,13 @@ pub fn shown(section: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_genre_has_a_code() {
+        for s in super::all() {
+            assert_eq!(super::group(&[super::code(s).unwrap_or(s).to_string()]), s);
+        }
+    }
+
     #[test]
     fn every_section_has_english_name() {
         for s in crate::names::all_sections() {

@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"] // без чёрного окна консоли
 
 mod colors;
+mod edit;
 mod help;
 mod list;
 mod look;
@@ -15,7 +16,7 @@ mod worker;
 use fb2sorter::lang::{self, english, t};
 use fb2sorter::tr;
 use eframe::egui::{self, Align, Panel};
-use fb2sorter::index::Filter;
+use fb2sorter::index::{Entry, Filter};
 use colors::Colors;
 use help::Help;
 use list::{Action, BookList};
@@ -58,7 +59,10 @@ struct Window {
     shot: Option<shot::Shot>,
     help: Help,
     colors: Option<Colors>,
+    edit: Option<edit::EditBook>,
+    edited: HashSet<String>, // исправленные книги
     place: place::Place,
+    edit_shot: bool, // открыть «Исправить» на снимке
     menu_shot: bool, // показать меню «Вид» на снимке
     wheel: f32, // сколько накрутили колёсиком с Ctrl
 }
@@ -95,7 +99,10 @@ impl Window {
             shot: None,
             help: Help::default(),
             colors: None,
+            edit: None,
+            edited: HashSet::new(),
             place: Default::default(),
+            edit_shot: false,
             menu_shot: false,
             wheel: 1.0,
             set,
@@ -109,6 +116,7 @@ impl Window {
     /// Открывает библиотеку и сверяет её индекс с папкой.
     fn open_library(&mut self, library: PathBuf) {
         self.number += 1;
+        self.edit = None;
         self.indexing = None;
         self.search.list.show(Vec::new());
         self.search.list.status = t("Открываю индекс…", "Opening the index…").into();
@@ -131,11 +139,11 @@ impl Window {
                 continue; // это ещё про прежнюю библиотеку
             }
             match a {
-                Answer::Lists { count, size, sections, series, favs } => {
+                Answer::Lists { count, size, sections, series, favs, edited } => {
                     let size = size.map_or(String::new(), |s| format!(", {}", gb(s)));
                     self.search.list.status = tr!("В библиотеке книг: {count}{size}, серий: {}", "Books in the library: {count}{size}, series: {}", series.len());
                     self.search.set_lists(sections, series);
-                    self.favs = favs;
+                    (self.favs, self.edited) = (favs, edited);
                     if self.search.filter != Filter::default() {
                         self.send(Ask::Find(self.search.filter.clone()));
                     }
@@ -172,6 +180,17 @@ impl Window {
                     self.index_note = Some((note, Instant::now()));
                     self.send(Ask::Reload);
                 }
+                Answer::Edited(Ok(path)) => {
+                    self.edit = None;
+                    self.index_note = Some((tr!("Исправлено: {path}", "Edited: {path}"), Instant::now()));
+                    (self.search.list.find, self.fav_list.find) = (Some(path.clone()), Some(path));
+                    self.send(Ask::Reload);
+                }
+                Answer::Edited(Err(e)) => {
+                    if let Some(d) = &mut self.edit {
+                        (d.busy, d.error) = (false, e);
+                    }
+                }
                 Answer::Failed(e) => {
                     self.indexing = None;
                     self.search.list.status = tr!("Ошибка: {e}", "Error: {e}");
@@ -181,13 +200,14 @@ impl Window {
         }
     }
 
-    fn act(&self, action: Action, book: Option<&str>) {
+    fn act(&mut self, action: Action, book: Option<Entry>) {
         let Some(book) = book else { return };
-        let path = self.opened.join(book);
+        let path = self.opened.join(&book.path);
         match action {
             Action::Open => open_path(&path),
             Action::ShowInFolder => explorer(format!("/select,\"{}\"", settings::plain(&path))),
-            Action::ToggleFav => self.send(Ask::Toggle(book.to_string())),
+            Action::ToggleFav => self.send(Ask::Toggle(book.path)),
+            Action::Edit => self.edit = Some(edit::EditBook::new(&book, self.edited.contains(&book.path))),
         }
     }
 
@@ -375,10 +395,11 @@ impl Window {
             action = self.search.list.table(ui, self.look, &self.favs).or(action);
         });
         if changed {
+            self.search.list.find = None;
             self.send(Ask::Find(self.search.filter.clone()));
         }
         if let Some(a) = action {
-            self.act(a, self.search.list.current().map(|b| b.path.as_str()));
+            self.act(a, self.search.list.current().cloned());
         }
     }
 
@@ -389,7 +410,23 @@ impl Window {
             action = self.fav_list.table(ui, self.look, &self.favs).or(action);
         });
         if let Some(a) = action {
-            self.act(a, self.fav_list.current().map(|b| b.path.as_str()));
+            self.act(a, self.fav_list.current().cloned());
+        }
+    }
+
+    fn edit_dialog(&mut self, ctx: &egui::Context) {
+        // пока меняется вся библиотека, по одной книге её не трогаем
+        let blocked = if self.sort.running() {
+            Some(t("Идёт сортировка. Исправить книгу можно будет, когда она закончится.", "Sorting is running. You can edit the book when it finishes."))
+        } else if self.indexing.is_some() {
+            Some(t("Обновляется индекс, подождите немного.", "The index is being updated, please wait."))
+        } else {
+            None
+        };
+        match self.edit.as_mut().and_then(|e| e.ui(ctx, self.look, blocked)) {
+            Some(Ok(ask)) => self.send(ask),
+            Some(Err(())) => self.edit = None,
+            None => {}
         }
     }
 
@@ -443,7 +480,7 @@ impl eframe::App for Window {
         let ctx = ui.ctx().clone();
         self.place.watch(&ctx);
         self.hot_keys(&ctx);
-        if let Some(library) = self.sort.tick(&ctx, self.indexing.is_some()) {
+        if let Some(library) = self.sort.tick(&ctx, self.indexing.is_some() || self.edit.as_ref().is_some_and(|e| e.busy)) {
             self.disk = None;
             self.open_library(library); // новые книги сразу видны в поиске
         }
@@ -466,6 +503,7 @@ impl eframe::App for Window {
                 self.set_look(&ctx, Look::Usual);
             }
         }
+        self.edit_dialog(&ctx);
         self.help.ui(&ctx, self.look);
         if self.menu_shot {
             egui::Window::new("menu").show(&ctx, |ui| self.view_menu(ui));

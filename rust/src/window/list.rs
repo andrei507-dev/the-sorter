@@ -15,6 +15,7 @@ pub enum Action {
     Open,
     ShowInFolder,
     ToggleFav,
+    Edit,
 }
 
 const COLUMNS: [(&str, &str, f32); 7] = [
@@ -33,18 +34,22 @@ pub struct BookList {
     pub selected: Option<usize>,
     pub status: String,
     scroll_to: Option<usize>,
+    pub find: Option<String>, // какую книгу выбрать, когда список обновится
     sorted: Option<(usize, bool)>, // столбец и «в обратном порядке»
 }
 
 impl BookList {
     pub fn new(id: &'static str) -> Self {
-        BookList { id, books: Vec::new(), selected: None, status: String::new(), scroll_to: None, sorted: None }
+        BookList { id, books: Vec::new(), selected: None, status: String::new(), scroll_to: None, find: None, sorted: None }
     }
 
     pub fn show(&mut self, books: Vec<Entry>) {
         self.books = books;
         self.sorted = None;
         self.to_start();
+        if let Some(i) = self.find.as_ref().and_then(|p| self.books.iter().position(|b| b.path == *p)) {
+            (self.selected, self.scroll_to) = (Some(i), Some(i));
+        }
     }
 
     fn to_start(&mut self) {
@@ -87,6 +92,9 @@ impl BookList {
                     let book = self.current();
                     if ui.add_enabled(book.is_some(), egui::Button::new(t("Показать в папке", "Show in folder"))).clicked() {
                         action = Some(Action::ShowInFolder);
+                    }
+                    if ui.add_enabled(book.is_some(), egui::Button::new(edit_name())).clicked() {
+                        action = Some(Action::Edit);
                     }
                     let name = fav_name(book.is_some_and(|b| favs.contains(&b.path)));
                     if ui.add_enabled(book.is_some(), egui::Button::new(name)).clicked() {
@@ -199,6 +207,7 @@ impl BookList {
                         item(ui, t("Показать в папке", "Show in folder"), Action::ShowInFolder);
                         ui.separator();
                         item(ui, fav_name(fav), Action::ToggleFav);
+                        item(ui, edit_name(), Action::Edit);
                     });
                 });
             });
@@ -230,6 +239,10 @@ impl BookList {
             _ => None,
         }
     }
+}
+
+fn edit_name() -> &'static str {
+    t("Исправить…", "Edit…")
 }
 
 fn fav_name(fav: bool) -> &'static str {

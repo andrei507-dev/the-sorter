@@ -1,6 +1,7 @@
 //! Индекс библиотеки: файл _индекс.sqlite, общий с Python-версией.
 //! В нём список книг для поиска и «Избранное».
 
+use crate::edit::{Change, Edit};
 use crate::{fb2, names, text};
 use rayon::prelude::*;
 use rusqlite::{functions::FunctionFlags, params, Connection, OptionalExtension, Row, ToSql};
@@ -90,6 +91,12 @@ pub struct BookFile {
     pub mtime: f64,
 }
 
+/// Время изменения файла. Считаем так же, как Python, иначе он примет все книги за изменённые.
+fn mtime(m: &std::fs::Metadata) -> io::Result<f64> {
+    let t = m.modified()?.duration_since(UNIX_EPOCH).unwrap_or_default();
+    Ok(t.as_secs() as f64 + 1e-9 * t.subsec_nanos() as f64)
+}
+
 /// Все книги fb2 в папке библиотеки.
 pub fn library_files(root: &Path) -> io::Result<Vec<BookFile>> {
     let (mut out, mut queue) = (Vec::new(), vec![root.to_path_buf()]);
@@ -100,10 +107,7 @@ pub fn library_files(root: &Path) -> io::Result<Vec<BookFile>> {
             if m.is_dir() {
                 queue.push(e.path());
             } else if e.file_name().to_string_lossy().to_lowercase().ends_with(".fb2") {
-                let t = m.modified()?.duration_since(UNIX_EPOCH).unwrap_or_default();
-                // время считаем так же, как Python, иначе он примет все книги за изменённые
-                let mtime = t.as_secs() as f64 + 1e-9 * t.subsec_nanos() as f64;
-                out.push(BookFile { full: e.path(), size: m.len(), mtime });
+                out.push(BookFile { full: e.path(), size: m.len(), mtime: mtime(&m)? });
             }
         }
     }
@@ -157,6 +161,8 @@ impl Index {
                  author TEXT, title TEXT, series TEXT, num TEXT, year TEXT,
                  annotation TEXT, section TEXT, key TEXT);
              CREATE TABLE IF NOT EXISTS favorites(path TEXT PRIMARY KEY, added REAL);
+             CREATE TABLE IF NOT EXISTS edits(
+                 path TEXT PRIMARY KEY, year TEXT, section TEXT, before BLOB, digest BLOB, home TEXT);
              CREATE TABLE IF NOT EXISTS info(key TEXT PRIMARY KEY, value);",
         )?;
         let has_pages = db.prepare("SELECT 1 FROM pragma_table_info('books') WHERE name='pages'")?.exists([])?;
@@ -172,6 +178,61 @@ impl Index {
             Ok(letter(&c.get::<Option<String>>(0)?.unwrap_or_default()))
         })?;
         Ok(Index { library: library.to_path_buf(), db })
+    }
+
+    pub fn library(&self) -> &Path {
+        &self.library
+    }
+
+    /// Исправляли ли книгу и какой она была.
+    pub fn edit(&self, path: &str) -> Result<Option<Edit>> {
+        let sql = "SELECT path, year, section, before, digest, home FROM edits WHERE path=?1";
+        Ok(self.db.query_row(sql, [path], |r| Ok(read_edit(r)?.1)).optional()?)
+    }
+
+    /// Все исправленные книги, которые есть в библиотеке.
+    pub fn edited(&self) -> Result<Vec<(String, Edit)>> {
+        let sql = "SELECT path, year, section, before, digest, home FROM edits WHERE path IN (SELECT path FROM books)";
+        let mut q = self.db.prepare(sql)?;
+        let rows = q.query_map([], read_edit)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn edited_paths(&self) -> Result<HashSet<String>> {
+        let mut q = self.db.prepare("SELECT path FROM edits")?;
+        let rows = q.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_edit(&self, path: &str, e: &Edit) -> Result<()> {
+        write_edit(&self.db, path, e)?;
+        Ok(())
+    }
+
+    /// Книгу исправили: файл уже записан на прежнем месте, rename() переносит его на новое.
+    /// Индекс, «Избранное» и запись об исправлении меняются вместе с файлом или не меняются совсем.
+    pub fn moved(
+        &mut self,
+        old: &str,
+        new: &str,
+        file: &Path,
+        edit: Option<&Edit>,
+        rename: impl FnOnce() -> io::Result<()>,
+    ) -> Result<()> {
+        let m = std::fs::metadata(file)?;
+        let f = BookFile { full: file.to_path_buf(), size: m.len(), mtime: mtime(&m)? };
+        let row = read_entry(&f, new.to_string());
+        let t = self.db.transaction()?;
+        delete(&t, old)?;
+        insert(&t, &row)?;
+        t.execute("UPDATE OR REPLACE favorites SET path=?2 WHERE path=?1", [old, new])?;
+        t.execute("DELETE FROM edits WHERE path=?1", [old])?;
+        if let Some(e) = edit {
+            write_edit(&t, new, e)?;
+        }
+        rename()?;
+        t.commit()?;
+        Ok(())
     }
 
     pub fn count(&self) -> Result<usize> {
@@ -377,6 +438,19 @@ impl Index {
             [],
         )
     }
+}
+
+fn read_edit(r: &Row) -> rusqlite::Result<(String, Edit)> {
+    let change = Change { year: r.get(1)?, section: r.get(2)? };
+    Ok((r.get(0)?, Edit { change, before: r.get(3)?, digest: r.get(4)?, home: r.get(5)? }))
+}
+
+fn write_edit(db: &Connection, path: &str, e: &Edit) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO edits(path, year, section, before, digest, home) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![path, e.change.year, e.change.section, e.before, e.digest, e.home],
+    )?;
+    Ok(())
 }
 
 fn insert(db: &Connection, e: &Entry) -> rusqlite::Result<()> {

@@ -2,6 +2,7 @@
 
 use fb2sorter::lang::t;
 use eframe::egui;
+use fb2sorter::edit::{self, Change};
 use fb2sorter::index::{Entry, Filter, Index, Result};
 use fb2sorter::source::long_path;
 use std::collections::HashSet;
@@ -17,16 +18,19 @@ pub enum Ask {
     Find(Filter),
     Favorites,
     Toggle(String),
+    Edit(String, Change),
+    Undo(String), // вернуть книгу, какой она была до исправлений
     Reload, // индекс обновился, списки нужно прочитать заново
 }
 
 pub enum Answer {
-    Lists { count: usize, size: Option<i64>, sections: Vec<(String, usize)>, series: Vec<(String, usize)>, favs: HashSet<String> },
+    Lists { count: usize, size: Option<i64>, sections: Vec<(String, usize)>, series: Vec<(String, usize)>, favs: HashSet<String>, edited: HashSet<String> },
     Found { filter: Filter, books: Vec<Entry>, total: usize, letters: Vec<(String, usize)>, ms: u128 },
     Favorites(Vec<Entry>),
     Favs(HashSet<String>), // пути отмеченных книг
     Updating(usize, usize),
     Updated(std::result::Result<usize, String>),
+    Edited(std::result::Result<String, String>), // новый путь книги
     Failed(String),
 }
 
@@ -81,7 +85,7 @@ fn run(questions: Receiver<Ask>, mut out: Out) {
                         Ok(())
                     })
                 }
-                other => match &index {
+                other => match &mut index {
                     Some(ix) => answer(ix, other, &out),
                     None => Ok(()),
                 },
@@ -108,12 +112,15 @@ fn lists(ix: &Index, out: &Out) -> Result<()> {
         sections: ix.sections()?,
         series: ix.series()?,
         favs: ix.fav_paths()?,
+        edited: ix.edited_paths()?,
     });
     Ok(())
 }
 
-fn answer(ix: &Index, ask: Ask, out: &Out) -> Result<()> {
+fn answer(ix: &mut Index, ask: Ask, out: &Out) -> Result<()> {
     match ask {
+        Ask::Edit(path, change) => out.send(Answer::Edited(edit::apply(ix, &path, &change).map_err(|e| e.to_string()))),
+        Ask::Undo(path) => out.send(Answer::Edited(edit::undo(ix, &path).map_err(|e| e.to_string()))),
         Ask::Open { .. } => {}
         Ask::Reload => lists(ix, out)?,
         Ask::Favorites => out.send(Answer::Favorites(ix.favorites()?)),
@@ -188,6 +195,14 @@ mod tests {
         assert_eq!(list[0].title, "Солярис");
         ask.send(Ask::Toggle(books[0].path.clone())).unwrap();
         assert_eq!(wait(&answers, favs), 0);
+
+        let change = Change { year: Some("1961".into()), section: Some("Фантастика".into()) };
+        ask.send(Ask::Edit(books[0].path.clone(), change)).unwrap();
+        let path = wait(&answers, |a| if let Answer::Edited(p) = a { Some(p) } else { None }).unwrap();
+        assert_eq!(path, r"Фантастика\Л\Лем\Солярис 1961.fb2");
+        ask.send(Ask::Undo(path)).unwrap();
+        let path = wait(&answers, |a| if let Answer::Edited(p) = a { Some(p) } else { None }).unwrap();
+        assert_eq!(path, books[0].path);
 
         drop(ask);
         let _ = std::fs::remove_dir_all(dir);

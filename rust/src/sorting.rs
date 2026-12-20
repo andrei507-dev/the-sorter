@@ -2,6 +2,7 @@
 
 use crate::lang::t;
 use crate::tr;
+use crate::edit::{self, Edit};
 use crate::fb2::{self, Book};
 use crate::index::{self, Index};
 use crate::report::Report;
@@ -121,6 +122,7 @@ struct Library<'a> {
     stats: Stats,
     catalog: HashMap<(String, String), Vec<Known>>, // автор и название -> книги
     seen: HashMap<[u8; 20], PathBuf>,
+    edits: HashMap<PathBuf, Edit>, // книги, которые вы исправили в программе
     used: HashSet<String>, // занятые пути, без учёта больших и маленьких букв
     series: Vec<(PathBuf, String, Vec<SeriesBook>)>,
     series_at: HashMap<(String, String), usize>,
@@ -142,7 +144,7 @@ fn name_of(p: &Path) -> String {
     p.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-fn read_head(path: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn read_head(path: &Path) -> io::Result<Vec<u8>> {
     let mut head = Vec::new();
     std::fs::File::open(path)?.take(fb2::HEAD_LIMIT as u64).read_to_end(&mut head)?;
     Ok(head)
@@ -153,6 +155,7 @@ impl Library<'_> {
     fn load(&mut self, indexing: &dyn Fn(usize, usize), stop: &dyn Fn() -> bool) -> index::Result<()> {
         let mut ix = Index::open(self.root)?;
         ix.update(indexing, stop)?;
+        self.edits = ix.edited()?.into_iter().map(|(path, e)| (PathBuf::from(path), e)).collect();
         for (path, size, author, title) in ix.catalog()? {
             let first = author.split("; ").next().unwrap_or("");
             let known = Known { path: PathBuf::from(path), size, item: None };
@@ -195,6 +198,13 @@ impl Library<'_> {
             self.stats.duplicates += 1;
             return Ok((t("дубликат", "duplicate"), path.clone()));
         }
+        // исходник книги, которую вы исправили: в библиотеке лежит её исправленный вариант
+        if let Some((path, _)) = self.edits.iter().find(|(_, e)| e.digest == digest) {
+            let path = path.clone();
+            self.stats.already += 1;
+            self.seen.insert(digest, path.clone());
+            return Ok((t("уже в библиотеке, исправлена вами", "already in the library, edited by you"), path));
+        }
         let root = self.root;
         let read = |k: &Known| match &k.item {
             Some(i) => i.read(),
@@ -217,7 +227,7 @@ impl Library<'_> {
         // 2. то же издание в другом варианте: остаётся лучший
         if let (Some(b), Some(k), true) = (book, &catalog_key, had_twins) {
             let new = text::Variant::new(data);
-            let mut best: Option<(usize, text::Variant, usize)> = None;
+            let mut best: Option<(usize, text::Variant, usize, Vec<u8>)> = None;
             for (i, twin) in twins.iter().enumerate() {
                 let Ok(raw) = read(twin) else { continue };
                 if !fb2::parse(&raw).is_some_and(|old| text::same_edition(b, &old)) {
@@ -225,10 +235,10 @@ impl Library<'_> {
                 }
                 let old = text::Variant::new(&raw);
                 if new.same_text(&old) && best.as_ref().is_none_or(|x| old.better_than(&x.1)) {
-                    best = Some((i, old, text::count_pages(&raw)));
+                    best = Some((i, old, text::count_pages(&raw), raw));
                 }
             }
-            if let Some((i, old, old_pages)) = best {
+            if let Some((i, old, old_pages, old_raw)) = best {
                 let (path, old_size) = (twins[i].path.clone(), twins[i].size);
                 if !new.better_than(&old) {
                     self.seen.insert(digest, path.clone());
@@ -236,8 +246,19 @@ impl Library<'_> {
                     return Ok((t("такое издание уже есть, вариант в библиотеке не хуже", "same edition already present, the library copy is no worse"), path));
                 }
                 // путь прежний: на нём держатся «Избранное» и место книги в библиотеке
+                // если вы исправляли эту книгу, год и жанр вписываются и в новый вариант
+                let again = self.edits.get(&path).and_then(|e| edit::repeat(&old_raw, data, e));
+                let data = again.as_ref().map_or(data, |(d, _)| d);
                 if !self.dry_run {
                     write_book(&root.join(&path), data)?;
+                    if let Some((_, e)) = again.as_ref() {
+                        Index::open(root).and_then(|ix| ix.save_edit(&path.to_string_lossy(), e)).map_err(io::Error::other)?;
+                    }
+                }
+                let edited = again.as_ref().and_then(|(d, _)| fb2::parse(d));
+                let b = edited.as_ref().unwrap_or(b);
+                if let Some((_, e)) = &again {
+                    self.edits.insert(path.clone(), e.clone());
                 }
                 self.seen.insert(digest, path.clone());
                 self.stats.replaced += 1;
@@ -354,12 +375,27 @@ fn write_folder(dir: &Path, series: Vec<(String, Vec<SeriesBook>)>, dry_run: boo
             lines.push(String::new());
         }
         if !dry_run {
-            let path = dir.join(names::safe_name(&format!("Серия {name}"), 100) + ".txt");
-            std::fs::write(path, format!("\u{feff}{}", lines.join("\r\n")))?;
+            std::fs::write(series_file(dir, &name), format!("\u{feff}{}", lines.join("\r\n")))?;
         }
         files += 1;
     }
     Ok(files)
+}
+
+/// Обновляет список серии после исправления книги. Книг меньше двух — прежний список убирается.
+pub(crate) fn renew_series(dir: &Path, series: &str) -> io::Result<()> {
+    if dir.is_dir() && write_folder(dir, vec![(series.to_string(), Vec::new())], false)? == 0 {
+        let path = series_file(dir, series);
+        // только список, который написала сама программа
+        if std::fs::read_to_string(&path).is_ok_and(|s| s.starts_with(&format!("\u{feff}Серия: {series}"))) {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
+fn series_file(dir: &Path, name: &str) -> PathBuf {
+    dir.join(names::safe_name(&format!("Серия {name}"), 100) + ".txt")
 }
 
 /// Аннотация до 400 знаков, обрезается по целому слову.
@@ -391,7 +427,7 @@ fn scan_series(dir: &Path, series: &[(String, Vec<SeriesBook>)]) -> io::Result<H
 
 /// Пишет книгу рядом под временным именем и только потом даёт ей настоящее:
 /// обрыв работы не оставит обрезанную книгу и не испортит прежнюю.
-fn write_book(path: &Path, data: &[u8]) -> io::Result<()> {
+pub(crate) fn write_book(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let done = std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, path));
@@ -443,6 +479,7 @@ pub fn run(
         stats: Stats { errors: source.errors.len(), error_list: source.errors.clone(), ..Default::default() },
         catalog: HashMap::new(),
         seen: HashMap::new(),
+        edits: HashMap::new(),
         used: HashSet::new(),
         series: Vec::new(),
         series_at: HashMap::new(),
