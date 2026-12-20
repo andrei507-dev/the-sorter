@@ -193,6 +193,16 @@ impl Index {
         if !has_pages {
             db.execute_batch("ALTER TABLE books ADD COLUMN pages INTEGER")?;
         }
+        if !db.prepare("SELECT 1 FROM pragma_table_info('edits') WHERE name='author'")?.exists([])? {
+            db.execute_batch(
+                "BEGIN;
+                 ALTER TABLE edits ADD COLUMN title TEXT;
+                 ALTER TABLE edits ADD COLUMN series TEXT;
+                 ALTER TABLE edits ADD COLUMN num TEXT;
+                 ALTER TABLE edits ADD COLUMN author TEXT;
+                 COMMIT;",
+            )?;
+        }
         db.execute_batch(
             "CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(
                  key, content='books', content_rowid='id', tokenize='unicode61')",
@@ -216,14 +226,14 @@ impl Index {
 
     /// Исправляли ли книгу и какой она была.
     pub fn edit(&self, path: &str) -> Result<Option<Edit>> {
-        let sql = "SELECT path, year, section, before, digest, home FROM edits WHERE path=?1";
-        Ok(self.db.query_row(sql, [path], |r| Ok(read_edit(r)?.1)).optional()?)
+        let sql = format!("SELECT {EDIT} FROM edits WHERE path=?1");
+        Ok(self.db.query_row(&sql, [path], |r| Ok(read_edit(r)?.1)).optional()?)
     }
 
     /// Все исправленные книги, которые есть в библиотеке.
     pub fn edited(&self) -> Result<Vec<(String, Edit)>> {
-        let sql = "SELECT path, year, section, before, digest, home FROM edits WHERE path IN (SELECT path FROM books)";
-        let mut q = self.db.prepare(sql)?;
+        let sql = format!("SELECT {EDIT} FROM edits WHERE path IN (SELECT path FROM books)");
+        let mut q = self.db.prepare(&sql)?;
         let rows = q.query_map([], read_edit)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -505,15 +515,19 @@ impl Index {
     }
 }
 
+const EDIT: &str = "path, year, section, before, digest, home, author, title, series, num";
+
 fn read_edit(r: &Row) -> rusqlite::Result<(String, Edit)> {
-    let change = Change { year: r.get(1)?, section: r.get(2)? };
+    let change =
+        Change { year: r.get(1)?, section: r.get(2)?, author: r.get(6)?, title: r.get(7)?, series: r.get(8)?, num: r.get(9)? };
     Ok((r.get(0)?, Edit { change, before: r.get(3)?, digest: r.get(4)?, home: r.get(5)? }))
 }
 
 fn write_edit(db: &Connection, path: &str, e: &Edit) -> rusqlite::Result<()> {
+    let c = &e.change;
     db.execute(
-        "INSERT OR REPLACE INTO edits(path, year, section, before, digest, home) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![path, e.change.year, e.change.section, e.before, e.digest, e.home],
+        &format!("INSERT OR REPLACE INTO edits({EDIT}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
+        params![path, c.year, c.section, e.before, e.digest, e.home, c.author, c.title, c.series, c.num],
     )?;
     Ok(())
 }

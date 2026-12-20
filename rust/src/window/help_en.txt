@@ -140,19 +140,22 @@ The lists on the Search and Favorites tabs work the same way.
 - A double click, Enter or the “Open book” button opens it in your fb2 reader.
 - “Show in folder” opens Explorer at this file.
 - Click a column header to sort the list, and click again to reverse the order.
-- “Edit…” opens a dialog where you can change the year and genre of the book.
+- “Edit…” opens a dialog where you can change the author, title, series, year and genre of the book.
 - The right mouse button opens a menu with the same actions.
 - The up and down arrows, PageUp and PageDown move through the list.
 
 The number of pages is approximate, so it is marked with ~.
 
-# Editing the year or genre
-Select a book and press “Edit…”. Type the year as four digits, pick a genre and press “Save”.
-- The year and genre are written into the book file in the library. The program does not touch the originals.
-- The file gets a new name with the year and moves to the folder of the chosen genre. The Favorites mark stays.
+# Editing a book
+Select a book and press “Edit…”. Change what you need and press “Save”.
+- Author: the last name first, then the first name, for example “Lem Stanislaw”. Separate several authors with a semicolon. The book is kept in the folder of the first one.
+- Series and the number in it: if the book has no series, just type it. To remove the series, delete its name.
+- The year is four digits.
+- The changes are written into the book file in the library. The program does not touch the originals.
+- The file gets a new name and moves to the folder of the new author or genre. The Favorites mark stays.
 - The old version does not come back when you sort again: the program remembers that you edited the book.
 - The genre you need is missing? Choose “New genre…” in the genre list and type a name, for example “Sports”. A folder with this name appears in the library, and you can pick the genre for other books. When no books are left in it, it disappears from the list by itself.
-- You can edit several books at once, up to 1000. Click them while holding Ctrl, or click the first one and then the last one with Shift. Ctrl+A selects the whole list. Then press “Edit…”.
+- You can edit several books at once, up to 1000. Click them while holding Ctrl, or click the first one and then the last one with Shift. Ctrl+A selects the whole list. Then press “Edit…”. This is handy for putting a series together, or when the same author is written in different ways. The title and the number in the series can be changed for one book only.
 - To cancel your edits, open “Edit…” again and press “Restore original”. The book becomes exactly what it was.
 - Books cannot be edited while sorting or updating the index is running, please wait until it finishes.
 

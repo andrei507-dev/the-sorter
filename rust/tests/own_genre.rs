@@ -27,7 +27,7 @@ fn own_genre_lives_with_its_books() {
     assert_eq!(sort().copied, 3);
     let mut ix = Index::open(&lib).unwrap();
     ix.update(&|_, _| {}, &|| false).unwrap();
-    let to = |s: &str| Change { section: Some(s.into()), year: None };
+    let to = |s: &str| Change { section: Some(s.into()), ..Default::default() };
     let home = |n: u8| format!(r"Прочее\#\Неизвестный автор\Цигун {n}.fb2");
 
     for bad in ["", "Проверить", "а/б", "_Спорт", "..."] {

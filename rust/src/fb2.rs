@@ -198,22 +198,28 @@ pub(crate) fn head(raw: &[u8]) -> &[u8] {
     head.iter().rposition(|b| *b == b'<').map_or(head, |i| &head[..i])
 }
 
+/// Имена из всех тегов <author> по порядку, у безымянных — пустая строка.
+fn author_names(info: &str) -> Vec<String> {
+    let name = |a: &str| {
+        let parts = [tag(&LAST, a), tag(&FIRST, a)];
+        let name = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
+        if name.is_empty() { tag(&NICK, a) } else { name }
+    };
+    AUTHOR.captures_iter(info).map(|a| name(&a[1])).collect()
+}
+
+/// То же для файла целиком.
+pub(crate) fn all_authors(raw: &[u8]) -> Vec<String> {
+    let text = decode(head(raw));
+    TITLE_INFO.captures(&text).map_or(Vec::new(), |c| author_names(&c[1]))
+}
+
 /// Разбирает книгу. Option значит «может и не быть»: None, если в файле нет описания.
 pub fn parse(raw: &[u8]) -> Option<Book> {
     let text = decode(head(raw));
     let info = TITLE_INFO.captures(&text)?.get(1)?.as_str(); // «?» — если не нашлось, сразу вернуть None
 
-    let mut authors = Vec::new();
-    for a in AUTHOR.captures_iter(info) {
-        let parts = [tag(&LAST, &a[1]), tag(&FIRST, &a[1])];
-        let mut name = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
-        if name.is_empty() {
-            name = tag(&NICK, &a[1]);
-        }
-        if !name.is_empty() {
-            authors.push(name);
-        }
-    }
+    let authors = author_names(info).into_iter().filter(|n| !n.is_empty()).collect();
 
     let sequence = find(&SEQUENCE, info);
     let series = SEQ_NAME_DOUBLE.captures(sequence).or_else(|| SEQ_NAME_SINGLE.captures(sequence));

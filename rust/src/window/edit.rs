@@ -1,23 +1,33 @@
-//! Окошко «Исправить книгу»: год и жанр.
+//! Окошко «Исправить книгу»: автор, название, серия, год и жанр.
 
 use crate::look::Look;
 use crate::worker::Ask;
 use eframe::egui::{self, Align, ComboBox, Label, RichText, TextEdit};
-use fb2sorter::edit::Change;
+use fb2sorter::edit::{tidy, Change};
 use fb2sorter::genres::{self, shown};
 use fb2sorter::index::Entry;
 use fb2sorter::lang::{english, t};
 use fb2sorter::tr;
 use std::collections::HashSet;
 
+/// Что видно в окошке. Пусто — у выбранных книг это разное или не указано.
+#[derive(Clone, Default)]
+struct Fields {
+    author: String,
+    title: String,
+    series: String,
+    num: String,
+    year: String,
+    section: String,
+}
+
 pub struct EditBook {
     paths: Vec<String>,
     undo: Vec<String>, // какие из них уже исправляли, их можно вернуть
     title: String,
-    year: String,
-    section: String,               // пусто — у выбранных книг жанры разные
+    now: Fields,
+    was: Fields,
     pub new_genre: Option<String>, // название нового жанра, пока его вводят
-    was: (String, String),
     focus: bool,
     pub busy: bool, // ждём ответа, книги сейчас переписываются
     pub progress: (usize, usize),
@@ -25,6 +35,7 @@ pub struct EditBook {
     error: String,
 }
 
+const WIDTH: f32 = 380.0; // ширина длинных полей
 const MANY: usize = 1000; // сколько книг можно исправить за один раз
 
 impl EditBook {
@@ -34,7 +45,11 @@ impl EditBook {
             let first = books.first().map(get).cloned().unwrap_or_default();
             if books.iter().all(|b| *get(b) == first) { first } else { String::new() }
         };
-        let (year, section) = (same(|b| &b.year), same(|b| &b.section));
+        let mut was =
+            Fields { author: same(|b| &b.author), series: same(|b| &b.series), year: same(|b| &b.year), section: same(|b| &b.section), ..Default::default() };
+        if let [b] = books {
+            (was.title, was.num) = (b.title.clone(), b.num.clone()); // у каждой книги свои, сразу всем их не меняем
+        }
         EditBook {
             paths: books.iter().map(|b| b.path.clone()).collect(),
             undo: books.iter().filter(|b| edited.contains(&b.path)).map(|b| b.path.clone()).collect(),
@@ -42,9 +57,8 @@ impl EditBook {
                 [b] => format!("{} — {}", b.author, b.title),
                 _ => tr!("Выбрано книг: {}. Изменится только то, что вы здесь поменяете.", "Books selected: {}. Only what you change here will change.", books.len()),
             },
-            was: (year.clone(), section.clone()),
-            year,
-            section,
+            now: was.clone(),
+            was,
             new_genre: None,
             focus: true,
             busy: false,
@@ -62,12 +76,21 @@ impl EditBook {
     }
 
     fn change(&self) -> Change {
-        let new = |now: &String, was: &String| (now != was).then(|| now.clone());
+        let (now, was) = (&self.now, &self.was);
+        let new = |now: &String, was: &String| (tidy(now) != tidy(was)).then(|| tidy(now));
         let section = match &self.new_genre {
             Some(n) => Some(n.split_whitespace().collect::<Vec<_>>().join(" ")),
-            None => new(&self.section, &self.was.1),
+            None => new(&now.section, &was.section),
         };
-        Change { year: new(&self.year, &self.was.0), section }
+        let series = new(&now.series, &was.series);
+        Change {
+            author: new(&now.author, &was.author),
+            title: new(&now.title, &was.title),
+            num: if series.as_deref() == Some("") { None } else { new(&now.num, &was.num) },
+            series,
+            year: new(&now.year, &was.year),
+            section,
+        }
     }
 
     /// Ok(что сделать) или Err(()) — закрыть окошко. blocked — почему сейчас исправлять нельзя.
@@ -80,12 +103,38 @@ impl EditBook {
             ui.add(Label::new(&self.title).wrap());
             ui.add_space(10.0);
             egui::Grid::new("edit").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                ui.label(t("Год:", "Year:"));
-                let field = ui.add(TextEdit::singleline(&mut self.year).hint_text(if self.paths.len() > 1 { t("не менять", "leave as is") } else { "" }).char_limit(4).desired_width(110.0));
-                self.year.retain(|c| c.is_ascii_digit());
-                if self.new_genre.is_none() && std::mem::take(&mut self.focus) {
-                    field.request_focus();
+                let one = self.paths.len() == 1;
+                let hint = if one { "" } else { t("не менять", "leave as is") };
+                fn field<'a>(s: &'a mut String, hint: &'static str, width: f32, limit: usize) -> TextEdit<'a> {
+                    TextEdit::singleline(s).hint_text(hint).char_limit(limit).desired_width(width)
                 }
+                ui.label(t("Автор:", "Author:"));
+                let first = ui.add(field(&mut self.now.author, hint, WIDTH, 300));
+                let first = first.on_hover_text(t("Сначала фамилия, потом имя. Несколько авторов пишите через точку с запятой", "Last name first, then the first name. Separate several authors with a semicolon"));
+                if self.new_genre.is_none() && std::mem::take(&mut self.focus) {
+                    first.request_focus();
+                }
+                ui.end_row();
+                if one {
+                    ui.label(t("Название:", "Title:"));
+                    ui.add(field(&mut self.now.title, hint, WIDTH, 300));
+                    ui.end_row();
+                }
+                ui.label(t("Серия:", "Series:"));
+                ui.horizontal(|ui| {
+                    if !one {
+                        ui.add(field(&mut self.now.series, hint, WIDTH, 200));
+                        return;
+                    }
+                    ui.add(field(&mut self.now.series, hint, WIDTH - 100.0, 200));
+                    ui.label("№");
+                    ui.add(field(&mut self.now.num, hint, 60.0, 6)).on_hover_text(t("Номер книги в серии", "Number of the book in the series"));
+                    self.now.num.retain(|c| c.is_ascii_digit());
+                });
+                ui.end_row();
+                ui.label(t("Год:", "Year:"));
+                ui.add(field(&mut self.now.year, hint, 110.0, 4));
+                self.now.year.retain(|c| c.is_ascii_digit());
                 ui.end_row();
                 ui.label(t("Жанр:", "Genre:"));
                 self.genres(ui);
@@ -94,15 +143,20 @@ impl EditBook {
             ui.add_space(10.0);
             let change = self.change();
             let bad_year = change.year.as_ref().is_some_and(|y| y.len() != 4);
+            let empty = |s: &Option<String>| s.as_ref().is_some_and(|s| s.trim_matches([' ', ';']).is_empty());
+            let no_author = empty(&change.author) || empty(&change.title);
+            let no_series = change.num.as_ref().is_some_and(|n| !n.is_empty()) && self.now.series.trim().is_empty();
             let no_name = change.section.as_ref().is_some_and(|s| s.is_empty());
             let many = self.paths.len() > MANY;
             let note = match blocked {
                 Some(b) => b,
                 None if many => t("За один раз можно исправить не больше 1000 книг.", "No more than 1000 books can be edited at once."),
+                None if no_author => t("Автор и название не могут быть пустыми.", "The author and title cannot be empty."),
+                None if no_series => t("Чтобы указать номер, впишите и название серии.", "To set the number, type the series name too."),
                 None if bad_year => t("Год нужно записать четырьмя цифрами.", "The year must be four digits."),
                 None => t(
-                    "Год и жанр впишутся в книгу в библиотеке, а файл при необходимости сменит имя и папку. Исходники не меняются.",
-                    "The year and genre are written into the book in the library, and the file gets a new name and folder if needed. The originals are not changed.",
+                    "Исправления впишутся в книгу в библиотеке, а файл при необходимости сменит имя и папку. Исходники не меняются.",
+                    "The changes are written into the book in the library, and the file gets a new name and folder if needed. The originals are not changed.",
                 ),
             };
             ui.add(Label::new(RichText::new(note).weak()).wrap());
@@ -123,7 +177,7 @@ impl EditBook {
                     if ui.add_enabled(!self.busy, egui::Button::new(if self.finished { t("Закрыть", "Close") } else { t("Отмена", "Cancel") })).clicked() {
                         answer = Some(Err(()));
                     }
-                    let ready = free && !bad_year && !no_name && change != Change::default();
+                    let ready = free && !bad_year && !no_name && !no_author && !no_series && change != Change::default();
                     let save = ui.add_enabled(ready, look.main_button(t("Сохранить", "Save")));
                     if save.clicked() || (ready && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                         answer = Some(Ok(Ask::Edit(self.paths.clone(), change)));
@@ -174,23 +228,23 @@ impl EditBook {
         if english() {
             all.sort_by_key(|s| shown(s));
         }
-        if !all.contains(&self.was.1.as_str()) {
-            all.insert(0, self.was.1.as_str()); // «Без жанра», «Проверить» и другие: можно оставить как есть
+        if !all.contains(&self.was.section.as_str()) {
+            all.insert(0, self.was.section.as_str()); // «Без жанра», «Проверить» и другие: можно оставить как есть
         }
         let name = |s: &str| if s.is_empty() { t("не менять", "leave as is").to_string() } else { shown(s).to_string() };
         let mut picked = None;
         let mut new = false;
-        ComboBox::from_id_salt("genre").selected_text(name(&self.section)).width(320.0).height(420.0).show_ui(ui, |ui| {
+        ComboBox::from_id_salt("genre").selected_text(name(&self.now.section)).width(320.0).height(420.0).show_ui(ui, |ui| {
             new = ui.selectable_label(false, t("+ Новый жанр…", "+ New genre…")).clicked();
             ui.separator();
             for s in &all {
-                if ui.selectable_label(self.section == *s, name(s)).clicked() {
+                if ui.selectable_label(self.now.section == *s, name(s)).clicked() {
                     picked = Some(s.to_string());
                 }
             }
         });
         if let Some(s) = picked {
-            self.section = s;
+            self.now.section = s;
         }
         if new {
             (self.new_genre, self.focus) = (Some(String::new()), true);

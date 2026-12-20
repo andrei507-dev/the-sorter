@@ -22,11 +22,19 @@ fn main() {
     for (i, (path, raw)) in before.iter().enumerate() {
         let all = genres::all();
         let section = all[i % all.len()].to_string();
-        let change = Change { year: Some(format!("{}", 1900 + i % 100)), section: Some(section.clone()) };
+        let some = |s: &str| Some(format!("{s} {i} «ё» & <b>"));
+        let change = Change {
+            author: some("Новый"),
+            title: some("Название"),
+            series: some("Серия"),
+            num: Some(format!("{}", i % 9)),
+            year: Some(format!("{}", 1900 + i % 100)),
+            section: Some(section.clone()),
+        };
         match edit::apply(&mut ix, path, &change) {
             Ok(new) => {
                 let b = fb2::parse(&std::fs::read(root.join(&new)).unwrap()).unwrap();
-                assert!(Some(&b.year) == change.year.as_ref() && genres::group(&b.genres) == section && new.starts_with(&section), "{new}");
+                assert!(Some(&b.year) == change.year.as_ref() && genres::group(&b.genres) == section && Some(&b.authors[0]) == change.author.as_ref() && Some(&b.title) == change.title.as_ref() && new.starts_with(&section), "{new}");
                 moved.push((path.clone(), new));
             }
             Err(e) => {

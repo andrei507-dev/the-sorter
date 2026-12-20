@@ -46,11 +46,11 @@ fn collects_hides_and_keeps_collecting() {
     assert!(find(&ix).is_empty());
 
     // забрали одну книгу обратно: больше она не предлагается
-    let back = edit::apply(&mut ix, r"18+\Л\Лем\Два.fb2", &Change { section: Some("Любовные романы".into()), year: None }).unwrap();
+    let back = edit::apply(&mut ix, r"18+\Л\Лем\Два.fb2", &Change { section: Some("Любовные романы".into()), ..Default::default() }).unwrap();
     assert_eq!(back, love("Два"));
     assert!(find(&ix).is_empty());
     // и отправили другую сами
-    let sent = edit::apply(&mut ix, &love("Обычная"), &Change { section: Some(SECTION.into()), year: None }).unwrap();
+    let sent = edit::apply(&mut ix, &love("Обычная"), &Change { section: Some(SECTION.into()), ..Default::default() }).unwrap();
     assert_eq!(sent, r"18+\Л\Лем\Обычная.fb2");
 
     ix.toggle_fav(&sent).unwrap();

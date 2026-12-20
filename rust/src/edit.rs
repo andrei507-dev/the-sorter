@@ -1,4 +1,4 @@
-//! Исправление книги в библиотеке: год и жанр вписываются в сам файл fb2.
+//! Исправление книги в библиотеке: автор, название, серия, год и жанр вписываются в сам файл fb2.
 //! Меняются только нужные байты описания, остальная книга остаётся такой же до последнего знака.
 
 use crate::fb2::{self, Book};
@@ -17,8 +17,58 @@ type Result<T> = index::Result<T>;
 /// Что исправить. None — оставить как есть.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Change {
+    pub author: Option<String>, // фамилия впереди, несколько авторов через точку с запятой
+    pub title: Option<String>,
+    pub series: Option<String>, // пустая строка убирает серию
+    pub num: Option<String>,    // номер в серии, пустая строка убирает номер
     pub year: Option<String>,
     pub section: Option<String>, // жанр, то есть раздел библиотеки
+}
+
+impl Change {
+    /// Новые исправления поверх прежних.
+    fn over(self, old: Change) -> Change {
+        Change {
+            num: if self.series.as_deref() == Some("") { None } else { self.num.or(old.num) },
+            author: self.author.or(old.author),
+            title: self.title.or(old.title),
+            series: self.series.or(old.series),
+            year: self.year.or(old.year),
+            section: self.section.or(old.section),
+        }
+    }
+
+    /// Каким станет описание книги. Жанр не трогаем: кодов у него может быть несколько.
+    fn expected(&self, old: &Book) -> Book {
+        let mut b = old.clone();
+        let set = |to: &mut String, new: &Option<String>| {
+            if let Some(n) = new {
+                *to = n.clone();
+            }
+        };
+        if let Some(a) = &self.author {
+            b.authors = authors(a);
+        }
+        set(&mut b.title, &self.title);
+        set(&mut b.series, &self.series);
+        set(&mut b.series_num, &self.num);
+        if b.series.is_empty() && self.series.is_some() {
+            b.series_num.clear();
+        }
+        set(&mut b.year, &self.year);
+        b
+    }
+}
+
+/// «Стругацкий Аркадий; Стругацкий Борис» -> два автора.
+fn authors(s: &str) -> Vec<String> {
+    s.split(';').map(tidy).filter(|a| !a.is_empty()).collect()
+}
+
+/// Без лишних пробелов и служебных знаков.
+pub fn tidy(s: &str) -> String {
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Запись об исправленной книге: по ней книгу можно вернуть, а сортировка узнаёт её исходник.
@@ -35,6 +85,12 @@ static INFO: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s-u)<((?:\w+:)?)title-info\b[^>]*>(.*?)</(?:\w+:)?title-info>").unwrap());
 static GENRE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s-u)<(?:\w+:)?genre\b[^>]*>.*?</(?:\w+:)?genre>").unwrap());
 static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s-u)<(?:\w+:)?date\b(?:[^>]*/>|[^>]*>.*?</(?:\w+:)?date>)").unwrap());
+static AUTHOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s-u)<(?:\w+:)?author\b[^>]*>.*?</(?:\w+:)?author>").unwrap());
+static TITLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s-u)<(?:\w+:)?book-title\b(?:[^>]*/>|[^>]*>.*?</(?:\w+:)?book-title>)").unwrap());
+static SERIES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s-u)</?(?:\w+:)?sequence\b[^>]*>").unwrap());
+static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s-u)\bname\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap());
+static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s-u)\bnumber\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap());
 /// После чего в описании по правилам fb2 стоит дата.
 static BEFORE_DATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s-u)</(?:\w+:)?(?:book-title|annotation|keywords)>|<(?:\w+:)?keywords\b[^>]*/>").unwrap());
@@ -61,6 +117,74 @@ pub fn restore(raw: &[u8], before: &[u8]) -> Option<Vec<u8>> {
 /// Описание книги, каким его надо запомнить до исправления.
 pub fn description(raw: &[u8]) -> Option<Vec<u8>> {
     Some(raw[info(raw)?.0].to_vec())
+}
+
+/// Текст для записи в книгу. Русские буквы записаны номерами: так они не зависят от кодировки книги.
+fn escape(s: &str) -> String {
+    let plain = |c: char| c.is_ascii() && !"&<>\"'".contains(c);
+    s.chars().map(|c| if plain(c) { c.to_string() } else { format!("&#{};", c as u32) }).collect()
+}
+
+/// Прежние авторы, которые остались, не переписываются: у них могут быть отчество, сайт и другое.
+fn set_authors(desc: &[u8], tag: &str, old: &[String], new: &[String]) -> Option<Vec<u8>> {
+    let places: Vec<Range<usize>> = AUTHOR.find_iter(desc).map(|m| m.range()).collect();
+    if places.len() != old.len() {
+        return None;
+    }
+    let one = |name: &String| match old.iter().position(|o| o == name) {
+        Some(i) => desc[places[i].clone()].to_vec(),
+        None => match name.split_once(' ') {
+            Some((last, first)) => format!(
+                "<{tag}author><{tag}first-name>{}</{tag}first-name><{tag}last-name>{}</{tag}last-name></{tag}author>",
+                escape(first),
+                escape(last)
+            ),
+            None => format!("<{tag}author><{tag}nickname>{}</{tag}nickname></{tag}author>", escape(name)),
+        }
+        .into_bytes(),
+    };
+    // авторов в книге нет — место для них сразу после жанров
+    let start = places.first().map_or_else(|| GENRE.find_iter(desc).last().map_or(0, |m| m.end()), |p| p.start);
+    let mut out = [&desc[..start], &new.iter().map(one).collect::<Vec<_>>().concat()].concat();
+    let mut at = start;
+    for p in &places {
+        out.extend_from_slice(&desc[at..p.start]);
+        at = p.end;
+    }
+    out.extend_from_slice(&desc[at..]);
+    Some(out)
+}
+
+fn set_title(desc: &[u8], tag: &str, title: &str) -> Vec<u8> {
+    let new = format!("<{tag}book-title>{}</{tag}book-title>", escape(title)).into_bytes();
+    if let Some(m) = TITLE.find(desc) {
+        return splice(desc, m.range(), &new);
+    }
+    let after = AUTHOR.find_iter(desc).last().or_else(|| GENRE.find_iter(desc).last());
+    let at = after.map_or(0, |m| m.end());
+    splice(desc, at..at, &new)
+}
+
+/// Меняет первую серию книги. Пустое название убирает все.
+fn set_series(desc: &[u8], tag: &str, name: Option<&str>, num: Option<&str>) -> Vec<u8> {
+    if name == Some("") {
+        return SERIES.replace_all(desc, &b""[..]).into_owned();
+    }
+    let place = SERIES.find(desc).map_or(desc.len()..desc.len(), |m| m.range()); // серия стоит в описании последней
+    let was = &desc[place.clone()];
+    let keep = |r: &Regex| r.find(was).map(|m| m.as_bytes().to_vec());
+    let attr = |key: &str, new: Option<&str>, r: &Regex| match new {
+        Some("") => None,
+        Some(n) => Some(format!("{key}=\"{}\"", escape(n)).into_bytes()),
+        None => keep(r),
+    };
+    let mut new = format!("<{tag}sequence").into_bytes();
+    for a in [attr("name", name, &NAME), attr("number", num, &NUMBER)].into_iter().flatten() {
+        new.push(b' ');
+        new.extend(a);
+    }
+    new.extend_from_slice(if was.is_empty() || was.ends_with(b"/>") { b"/>" } else { b">" });
+    splice(desc, place, &new)
 }
 
 fn set_year(desc: &[u8], tag: &str, year: &str) -> Vec<u8> {
@@ -100,7 +224,7 @@ fn set_genre(desc: &[u8], tag: &str, codes: &[String], section: &str) -> Option<
     Some(out)
 }
 
-/// Вписывает год и жанр. Ошибка, если после правки книга читается не так, как задумано.
+/// Вписывает исправления. Ошибка, если после правки книга читается не так, как задумано.
 pub fn patch(raw: &[u8], change: &Change) -> Result<Vec<u8>> {
     let (Some(old), Some((at, tag))) = (fb2::parse(raw), info(raw)) else {
         return fail("у книги нет описания, исправить его нельзя", "the book has no description to edit");
@@ -108,7 +232,29 @@ pub fn patch(raw: &[u8], change: &Change) -> Result<Vec<u8>> {
     if change.year.as_ref().is_some_and(|y| y.len() != 4 || !y.bytes().all(|b| b.is_ascii_digit())) {
         return fail("год нужно записать четырьмя цифрами", "the year must be four digits");
     }
+    if change.author.as_ref().is_some_and(|a| authors(a).is_empty()) {
+        return fail("автор не может быть пустым", "the author cannot be empty");
+    }
+    if change.title.as_ref().is_some_and(|s| s.is_empty()) {
+        return fail("название не может быть пустым", "the title cannot be empty");
+    }
+    let expected = change.expected(&old);
+    if change.num.as_ref().is_some_and(|n| !n.bytes().all(|b| b.is_ascii_digit()) || (!n.is_empty() && expected.series.is_empty())) {
+        return fail("номер записывается цифрами и только вместе с серией", "the number must be digits and needs a series");
+    }
     let mut desc = raw[at.clone()].to_vec();
+    if change.author.is_some() {
+        desc = match set_authors(&desc, &tag, &fb2::all_authors(raw), &expected.authors) {
+            Some(d) => d,
+            None => return fail("не удалось вписать автора в эту книгу", "could not write the author into this book"),
+        };
+    }
+    if let Some(s) = &change.title {
+        desc = set_title(&desc, &tag, s);
+    }
+    if change.series.is_some() || change.num.is_some() {
+        desc = set_series(&desc, &tag, change.series.as_deref(), change.num.as_deref());
+    }
     if let Some(y) = &change.year {
         desc = set_year(&desc, &tag, y);
     }
@@ -121,10 +267,11 @@ pub fn patch(raw: &[u8], change: &Change) -> Result<Vec<u8>> {
     let new = splice(raw, at, &desc);
     // проверяем: изменилось только то, что просили
     let Some(got) = fb2::parse(&new) else { return fail("не удалось исправить описание", "could not edit the description") };
-    let right = change.year.as_ref().is_none_or(|y| got.year == *y)
-        && change.section.as_ref().is_none_or(|s| genres::group(&got.genres) == s.as_str());
-    let rest = Book { year: old.year.clone(), genres: old.genres.clone(), ..got.clone() } == old;
-    if !right || !rest || (change.year.is_none() && got.year != old.year) || (change.section.is_none() && got.genres != old.genres) {
+    let genre = match &change.section {
+        Some(s) => genres::group(&got.genres) == s.as_str(),
+        None => got.genres == old.genres,
+    };
+    if !genre || (Book { genres: old.genres.clone(), ..got }) != expected {
         return fail("не удалось исправить описание, книга оставлена как была", "could not edit the description, the book is left as it was");
     }
     Ok(new)
@@ -152,12 +299,16 @@ pub(crate) fn free(root: &Path, p: PathBuf, now: &Path, book: Option<&Book>) -> 
 }
 
 /// Куда переедет книга. Имя, которое дали вы сами, и прежняя папка без нужды не меняются.
-fn destination(root: &Path, now: &Path, old: &Book, new: &Book, section: Option<&str>) -> PathBuf {
+fn destination(root: &Path, now: &Path, old: &Book, new: &Book, change: &Change) -> PathBuf {
     let file = now.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let usual = !old.title.is_empty() && names::usual_file(old, &file).to_lowercase() == file.to_lowercase();
-    let name = if usual { names::usual_file(new, &file) } else { file };
-    let folder = match section {
+    let name = if usual || change.title.is_some() { names::usual_file(new, &file) } else { file };
+    let here = now.iter().next().unwrap_or_default().to_string_lossy();
+    let folder = match &change.section {
         Some(s) => names::folder(s, new),
+        // автор теперь записан как надо, проверять больше нечего
+        None if change.author.is_some() && here == names::CHECK => names::folder(names::section_of(Some(new)), new),
+        None if change.author.is_some() => names::folder(&here, new),
         None => now.parent().unwrap_or(Path::new("")).to_path_buf(),
     };
     free(root, folder.join(name), now, Some(new))
@@ -187,13 +338,14 @@ fn store(ix: &mut Index, path: &str, dest: &Path, raw: &[u8], new: &[u8], edit: 
         return Err(e);
     }
     // списки серий лежат рядом с книгами; их неудача книгу не портит
-    let series: Vec<String> = [raw, new].iter().filter_map(|r| fb2::parse(r)).map(|b| b.series).filter(|s| !s.is_empty()).collect();
     let (old_dir, new_dir) = (from.parent().unwrap_or(&root), to.parent().unwrap_or(&root));
-    if let Some(s) = series.first() {
-        let _ = sorting::renew_series(new_dir, s);
-        if lower(old_dir) != lower(new_dir) {
-            let _ = sorting::renew_series(old_dir, s);
-        }
+    let series = |raw| fb2::parse(raw).map(|b| b.series).unwrap_or_default();
+    let (was, now) = (series(raw), series(new));
+    if !now.is_empty() {
+        let _ = sorting::renew_series(new_dir, &now);
+    }
+    if !was.is_empty() && (was != now || lower(old_dir) != lower(new_dir)) {
+        let _ = sorting::renew_series(old_dir, &was);
     }
     // пустые папки автора и буквы больше не нужны; непустую папку Windows удалить не даст
     let mut dir = old_dir;
@@ -207,6 +359,9 @@ fn store(ix: &mut Index, path: &str, dest: &Path, raw: &[u8], new: &[u8], edit: 
 /// Исправляет книгу библиотеки. Возвращает её новый путь внутри библиотеки.
 pub fn apply(ix: &mut Index, path: &str, change: &Change) -> Result<String> {
     let mut change = change.clone();
+    for s in [&mut change.author, &mut change.title, &mut change.series].into_iter().flatten() {
+        *s = tidy(s);
+    }
     if let Some(s) = &mut change.section {
         *s = genres::find_or_new(s)?.to_string(); // новый жанр появляется вместе с первой книгой
     }
@@ -215,7 +370,7 @@ pub fn apply(ix: &mut Index, path: &str, change: &Change) -> Result<String> {
     let (Some(old_book), Some(new_book)) = (fb2::parse(&raw), fb2::parse(&new)) else {
         return fail("у книги нет описания, исправить его нельзя", "the book has no description to edit");
     };
-    let dest = destination(ix.library(), Path::new(path), &old_book, &new_book, change.section.as_deref());
+    let dest = destination(ix.library(), Path::new(path), &old_book, &new_book, &change);
     let mut edit = match ix.edit(path)? {
         Some(e) => e, // книгу уже исправляли: помним самое первое состояние
         None => Edit {
@@ -225,8 +380,7 @@ pub fn apply(ix: &mut Index, path: &str, change: &Change) -> Result<String> {
             home: path.to_string(),
         },
     };
-    edit.change.year = change.year.or(edit.change.year);
-    edit.change.section = change.section.or(edit.change.section);
+    edit.change = change.over(edit.change);
     store(ix, path, &dest, &raw, &new, Some(&edit))
 }
 
@@ -244,7 +398,7 @@ pub fn undo(ix: &mut Index, path: &str) -> Result<String> {
 /// Лучший вариант исправленной книги: вписывает в него те же исправления, если их можно повторить.
 pub fn repeat(old: &[u8], better: &[u8], edit: &Edit) -> Option<(Vec<u8>, Edit)> {
     let now = fb2::parse(old)?;
-    let same = edit.change.year.as_ref().is_none_or(|y| now.year == *y)
+    let same = edit.change.expected(&now) == now
         && edit.change.section.as_ref().is_none_or(|s| genres::group(&now.genres) == s.as_str());
     if !same {
         return None; // в библиотеке уже другой файл
@@ -252,6 +406,11 @@ pub fn repeat(old: &[u8], better: &[u8], edit: &Edit) -> Option<(Vec<u8>, Edit)>
     let new = patch(better, &edit.change).ok()?;
     let edit = Edit { before: description(better)?, digest: Sha1::digest(better).to_vec(), ..edit.clone() };
     Some((new, edit))
+}
+
+/// Какой книга была до исправлений.
+pub fn original(edit: &Edit) -> Option<Book> {
+    fb2::parse(&[b"<title-info>", &edit.before[..], b"</title-info>"].concat())
 }
 
 /// Можно ли исправить файл: есть ли у него описание.
@@ -275,7 +434,7 @@ mod tests {
 
     fn change(year: &str, section: &str) -> Change {
         let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
-        Change { year: some(year), section: some(section) }
+        Change { year: some(year), section: some(section), ..Default::default() }
     }
 
     #[test]
@@ -297,6 +456,51 @@ mod tests {
         let raw = book("Лем", "Солярис", "", "", "");
         assert!(patch(&raw, &change("61", "")).is_err());
         assert!(patch(b"<FictionBook></FictionBook>", &change("1961", "")).is_err());
+    }
+
+    #[test]
+    fn writes_author_title_and_series() {
+        let some = |s: &str| Some(s.to_string());
+        let sample = |author: &str, title: &str, series: &str| {
+            let s = format!(
+                "<?xml version=\"1.0\" encoding=\"windows-1251\"?><FictionBook><title-info><genre>sf</genre>{author}{title}<lang>ru</lang>{series}</title-info></FictionBook>"
+            );
+            encoding_rs::WINDOWS_1251.encode(&s).0.into_owned()
+        };
+        let full = "<author><first-name>Аркадий</first-name><middle-name>Натанович</middle-name><last-name>Стругацкий</last-name></author>";
+        for author in ["", "<author/>", "<author><last-name>Лем</last-name></author>", full] {
+            for title in ["", "<book-title/>", "<book-title>Собор</book-title>"] {
+                for (series, num) in [("", ""), ("<sequence name='А' number='7'/>", "7"), ("<sequence number=\"3\"><sequence name=\"Б\"/></sequence>", "3")] {
+                    let raw = sample(author, title, series);
+                    let c = Change {
+                        author: some("Стругацкий Аркадий; Ник"),
+                        title: some("«Пикник» <на> \"обочине\" & ещё 日本"),
+                        series: some("Мир 'Полдня'"),
+                        ..Default::default()
+                    };
+                    let new = patch(&raw, &c).unwrap();
+                    let b = fb2::parse(&new).unwrap();
+                    assert_eq!(b.authors, ["Стругацкий Аркадий", "Ник"]);
+                    assert_eq!((b.title.as_str(), b.series.as_str(), b.series_num.as_str()), (c.title.as_deref().unwrap(), "Мир 'Полдня'", num));
+                    let middle = encoding_rs::WINDOWS_1251.encode("Натанович").0.into_owned();
+                    assert_eq!(new.windows(middle.len()).any(|w| w == &middle[..]), author == full); // отчество не потерялось
+                    assert_eq!(restore(&new, &description(&raw).unwrap()).unwrap(), raw);
+                    let none = patch(&new, &Change { series: some(""), ..Default::default() }).unwrap();
+                    let b = fb2::parse(&none).unwrap();
+                    assert_eq!((b.series.as_str(), b.series_num.as_str()), ("", ""));
+                    let two = patch(&new, &Change { num: some("12"), ..Default::default() }).unwrap();
+                    assert_eq!(fb2::parse(&two).unwrap().series_num, "12");
+                }
+            }
+        }
+        let raw = sample(full, "", "");
+        for bad in [
+            Change { author: some(" ; "), ..Default::default() },
+            Change { title: some(""), ..Default::default() },
+            Change { num: some("2"), ..Default::default() },
+        ] {
+            assert!(patch(&raw, &bad).is_err());
+        }
     }
 
     #[test]
@@ -349,6 +553,22 @@ mod tests {
         assert_eq!(sort().copied, 0);
 
         let mut ix = open();
+        // автор, название и серия: книга переезжает, а при сортировке узнаётся и по прежним
+        let c = Change { author: Some("Лемм  Станислав".into()), title: Some("Океан".into()), series: Some("Другой".into()), ..Default::default() };
+        let new = apply(&mut ix, &new, &c).unwrap();
+        assert_eq!(new, r"Проза\Л\Лемм Станислав\Океан 1961.fb2");
+        assert_eq!(ix.favorites().unwrap()[0].author, "Лемм Станислав");
+        drop(ix);
+        assert_eq!(sort().copied, 0);
+        let better = [&better[..better.len() - 14], b"<binary id=\"2\">AAAA</binary></FictionBook>"].concat();
+        std::fs::write(src.join("4.fb2"), &better).unwrap();
+        let s = sort();
+        assert_eq!((s.copied, s.replaced), (0, 1));
+        let b = fb2::parse(&std::fs::read(lib.join(&new)).unwrap()).unwrap();
+        assert_eq!((b.authors[0].as_str(), b.title.as_str(), b.series.as_str(), b.year.as_str()), ("Лемм Станислав", "Океан", "Другой", "1961"));
+        assert_eq!(sort().copied, 0);
+        let mut ix = open();
+
         assert_eq!(undo(&mut ix, &new).unwrap(), home);
         assert_eq!(std::fs::read(lib.join(home)).unwrap(), better);
         assert!(!lib.join("Проза").exists());

@@ -166,6 +166,15 @@ impl Library<'_> {
             let known = Known { path: PathBuf::from(path), size, item: None };
             self.catalog.entry(key(first, &title)).or_default().push(known);
         }
+        // книги, у которых вы исправили автора или название, надо узнавать и по прежним: так они записаны в исходниках
+        for (path, e) in &self.edits {
+            let Some(b) = edit::original(e).filter(|b| !b.title.is_empty()) else { continue };
+            let Ok(m) = std::fs::metadata(self.root.join(path)) else { continue };
+            let twins = self.catalog.entry(key(first_author(&b), &b.title)).or_default();
+            if twins.iter().all(|k| k.path != *path) {
+                twins.push(Known { path: path.clone(), size: m.len(), item: None });
+            }
+        }
         Ok(())
     }
 
@@ -252,7 +261,7 @@ impl Library<'_> {
                     return Ok((t("такое издание уже есть, вариант в библиотеке не хуже", "same edition already present, the library copy is no worse"), path));
                 }
                 // путь прежний: на нём держатся «Избранное» и место книги в библиотеке
-                // если вы исправляли эту книгу, год и жанр вписываются и в новый вариант
+                // если вы исправляли эту книгу, исправления вписываются и в новый вариант
                 let again = self.edits.get(&path).and_then(|e| edit::repeat(&old_raw, data, e));
                 let data = again.as_ref().map_or(data, |(d, _)| d);
                 if !self.dry_run {

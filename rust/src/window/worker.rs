@@ -251,7 +251,7 @@ mod tests {
         ask.send(Ask::Toggle(books[0].path.clone())).unwrap();
         assert_eq!(wait(&answers, favs), 0);
 
-        let change = Change { year: Some("1961".into()), section: Some("Фантастика".into()) };
+        let change = Change { year: Some("1961".into()), section: Some("Фантастика".into()), ..Default::default() };
         ask.send(Ask::Edit(vec![books[0].path.clone()], change)).unwrap();
         let path = wait(&answers, |a| if let Answer::Edited { mut done, .. } = a { done.pop() } else { None });
         assert_eq!(path, r"Фантастика\Л\Лем\Солярис 1961.fb2");

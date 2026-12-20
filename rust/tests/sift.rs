@@ -34,7 +34,7 @@ fn other_books_find_their_place() {
     let mut ix = Index::open(&lib).unwrap();
     ix.update(&|_, _| {}, &|| false).unwrap();
     ix.toggle_fav(r"Прочее\Л\Лем\Один.fb2").unwrap();
-    let two = edit::apply(&mut ix, r"Прочее\Л\Лем\Два.fb2", &Change { year: Some("1961".into()), section: None }).unwrap();
+    let two = edit::apply(&mut ix, r"Прочее\Л\Лем\Два.fb2", &Change { year: Some("1961".into()), ..Default::default() }).unwrap();
     assert_eq!(two, r"Прочее\Л\Лем\Два 1961.fb2");
 
     let plan = sift::plan(&ix, &|_, _| {}, &|| false).unwrap().unwrap();
