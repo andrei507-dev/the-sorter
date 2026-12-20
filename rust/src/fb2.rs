@@ -190,7 +190,7 @@ fn tag(pattern: &Regex, text: &str) -> String {
 }
 
 /// Начало файла. Режем перед тегом: разрезанная пополам буква сбила бы кодировку всей книги.
-fn head(raw: &[u8]) -> &[u8] {
+pub(crate) fn head(raw: &[u8]) -> &[u8] {
     if raw.len() < HEAD_LIMIT {
         return raw;
     }

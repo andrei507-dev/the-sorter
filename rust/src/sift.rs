@@ -39,7 +39,11 @@ pub struct Done {
 
 /// Имя для нового списка: «_Разбор Прочего 1.txt», потом 2, 3…
 pub fn free_list(root: &Path) -> PathBuf {
-    let names = (1..).map(|n| root.join(format!("_Разбор Прочего {n}.txt")));
+    free_name(root, "_Разбор Прочего")
+}
+
+pub(crate) fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let names = (1..).map(|n| dir.join(format!("{name} {n}.txt")));
     names.into_iter().find(|p| !p.exists()).unwrap_or_default()
 }
 

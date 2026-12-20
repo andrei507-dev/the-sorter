@@ -1,7 +1,7 @@
 //! Снимок окна для проверки без мышки:
 //! --shot файл.bmp [--tab sort|favorites] [--query слова] [--genre жанр] [--series серия] [--look dark|light|usual] [--accent amber]
 //! [--start] начать сортировку, [--dry] пробный прогон, [--stop-after секунд] остановить, [--wait секунд] ждать до снимка,
-//! [--lang en] язык, [--help-page] открыть справку, [--mark строк] выбрать несколько книг, [--edit] открыть «Исправить», [--new-genre название], [--sift] открыть разбор «Прочего», [--carry] и перенести книги, [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
+//! [--lang en] язык, [--help-page] открыть справку, [--mark строк] выбрать несколько книг, [--edit] открыть «Исправить», [--new-genre название], [--sift] открыть разбор «Прочего», [--adult] собрать «18+», [--carry] и перенести книги, [--hide] скрыть «18+», [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
 
 use fb2sorter::lang::t;
 use crate::colors::Colors;
@@ -53,7 +53,10 @@ impl Window {
             self.help.show_topic(ctx, t("Поиск", "Search"));
         }
         self.edit_shot = args.iter().any(|a| a == "--edit");
-        self.sift_shot = args.iter().any(|a| a == "--sift");
+        self.sift_shot = args.iter().any(|a| a == "--sift" || a == "--adult");
+        if args.iter().any(|a| a == "--hide") {
+            self.hide_adult(true);
+        }
         self.menu_shot = args.iter().any(|a| a == "--menu");
         if args.iter().any(|a| a == "--colors") {
             self.colors = Some(Colors::new(&self.set));
@@ -93,7 +96,13 @@ impl Window {
             }
         }
         if !busy && ready && std::mem::take(&mut self.sift_shot) {
-            self.search.sift = true;
+            if std::env::args().any(|a| a == "--adult") {
+                let (dialog, ask) = crate::sift::Sift::new_adult();
+                self.sift = Some(dialog);
+                self.send(ask);
+            } else {
+                self.search.sift = true;
+            }
         }
         if std::env::args().any(|a| a == "--carry") {
             if let Some(ask) = self.sift.as_mut().and_then(|s| s.start()) {

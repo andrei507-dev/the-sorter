@@ -1,8 +1,10 @@
-//! Окошко «Разобрать „Прочее“»: сначала показывает, сколько книг и куда переедет, потом переносит.
+//! Окошки «Разобрать „Прочее“» и «Собрать 18+»: сначала показывают, какие книги переедут, потом переносят.
 
 use crate::look::Look;
+use crate::sort_tab::eta;
 use crate::worker::Ask;
-use eframe::egui::{self, Align, Label, RichText, ScrollArea};
+use eframe::egui::{self, Align, Label, RichText, ScrollArea, TextEdit};
+use fb2sorter::adult::{self, Found, Sign};
 use fb2sorter::genres::shown;
 use fb2sorter::lang::t;
 use fb2sorter::sift::{Done, Plan};
@@ -10,16 +12,90 @@ use fb2sorter::tr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 enum Step {
     Looking,
     Plan(Arc<Plan>),
+    Pick(Pick),
     Moving,
     Done(Done),
     Failed(String),
 }
 
+/// Найденные книги «18+» с галочками.
+struct Pick {
+    books: Vec<Found>,
+    on: Vec<bool>,
+    query: String,
+    shown: Vec<usize>, // какие подходят под строку поиска
+    stopped: bool,
+}
+
+impl Pick {
+    fn filter(&mut self) {
+        let words: Vec<String> = self.query.to_lowercase().split_whitespace().map(String::from).collect();
+        let fits = |b: &Found| {
+            let s = format!("{} {}", b.title, shown(&b.section)).to_lowercase();
+            words.iter().all(|w| s.contains(w))
+        };
+        self.shown = (0..self.books.len()).filter(|i| fits(&self.books[*i])).collect();
+    }
+
+    fn count(&self) -> usize {
+        self.on.iter().filter(|x| **x).count()
+    }
+
+    /// Список с галочками. Возвращает книгу, которую хотят посмотреть.
+    fn ui(&mut self, ui: &mut egui::Ui, height: f32) -> Option<String> {
+        ui.add(Label::new(tr!(
+            "Найдено книг: {}. Сначала идут сомнительные: в них откровенного меньше всего. Снимите галочки с тех, что попали зря.",
+            "Books found: {}. The doubtful ones come first: they have the least explicit text. Untick the ones that do not belong.",
+            self.books.len()
+        )).wrap());
+        if self.stopped {
+            ui.add(Label::new(RichText::new(t("Просмотрена не вся библиотека. Остальное можно собрать в другой раз.", "Not the whole library was checked. You can collect the rest another time.")).weak()).wrap());
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button(t("Отметить", "Tick")).on_hover_text(t("Все книги, которые сейчас видны в списке", "All the books now shown in the list")).clicked() {
+                self.shown.iter().for_each(|i| self.on[*i] = true);
+            }
+            if ui.button(t("Снять", "Untick")).on_hover_text(t("Со всех книг, которые сейчас видны в списке", "All the books now shown in the list")).clicked() {
+                self.shown.iter().for_each(|i| self.on[*i] = false);
+            }
+            let hint = t("Найти в списке: автор, название или жанр", "Find in the list: author, title or genre");
+            if ui.add(TextEdit::singleline(&mut self.query).hint_text(hint).desired_width(f32::INFINITY)).changed() {
+                self.filter();
+            }
+        });
+        ui.add_space(6.0);
+        let mut open = None;
+        let row = ui.text_style_height(&egui::TextStyle::Body) + 2.0 * ui.spacing().button_padding.y;
+        ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink(false).show_rows(ui, row, self.shown.len(), |ui, rows| {
+            for i in rows {
+                let n = self.shown[i];
+                let b = &self.books[n];
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row), egui::Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button(t("Открыть", "Open")).clicked() {
+                        open = Some(b.path.clone());
+                    }
+                    let why = if b.sign == Sign::Genre { t("по жанру", "by genre") } else { t("по тексту", "by text") };
+                    ui.label(RichText::new(format!("{}, {why}", shown(&b.section))).weak());
+                    ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                        ui.checkbox(&mut self.on[n], "");
+                        ui.add(Label::new(&b.title).truncate());
+                    });
+                });
+            }
+        });
+        open
+    }
+}
+
 pub struct Sift {
+    adult: bool, // собираем «18+», а не разбираем «Прочее»
+    started: Instant,
     step: Step,
     progress: (usize, usize),
     stop: Arc<AtomicBool>,
@@ -29,6 +105,7 @@ pub struct Sift {
 pub enum Act {
     Ask(Ask),
     OpenList(PathBuf),
+    OpenBook(String),
     Close,
 }
 
@@ -36,7 +113,20 @@ impl Sift {
     /// Окошко и вопрос потоку: посмотреть книги «Прочего».
     pub fn new() -> (Self, Ask) {
         let stop = Arc::new(AtomicBool::new(false));
-        (Sift { step: Step::Looking, progress: (0, 0), stop: stop.clone() }, Ask::Sift(stop))
+        (Sift { adult: false, started: Instant::now(), step: Step::Looking, progress: (0, 0), stop: stop.clone() }, Ask::Sift(stop))
+    }
+
+    /// То же для «18+»: просмотреть всю библиотеку.
+    pub fn new_adult() -> (Self, Ask) {
+        let (s, _) = Self::new();
+        let ask = Ask::FindAdult(s.stop.clone());
+        (Sift { adult: true, ..s }, ask)
+    }
+
+    pub fn found(&mut self, s: adult::Search) {
+        let (n, stopped) = (s.books.len(), s.stopped);
+        self.stop = Arc::new(AtomicBool::new(false)); // прежний флажок уже мог быть нажат
+        self.step = Step::Pick(Pick { on: vec![true; n], shown: (0..n).collect(), books: s.books, query: String::new(), stopped });
     }
 
     /// Книги сейчас переносятся.
@@ -51,10 +141,20 @@ impl Sift {
 
     /// Начинает перенос, если уже известно, что куда.
     pub fn start(&mut self) -> Option<Ask> {
-        let Step::Plan(plan) = &self.step else { return None };
-        let plan = plan.clone();
-        (self.step, self.progress) = (Step::Moving, (0, plan.moves.len()));
-        Some(Ask::Carry(plan, self.stop.clone()))
+        let (total, ask) = match &self.step {
+            Step::Plan(plan) => (plan.moves.len(), Ask::Carry(plan.clone(), self.stop.clone())),
+            Step::Pick(p) => {
+                let mut plan = Plan::default();
+                let mut keep = Vec::new();
+                for (b, on) in p.books.iter().zip(&p.on) {
+                    if *on { plan.moves.push((b.path.clone(), adult::SECTION)) } else { keep.push(b.path.clone()) }
+                }
+                (plan.moves.len(), Ask::CarryAdult { plan, keep, stop: self.stop.clone() })
+            }
+            _ => return None,
+        };
+        (self.step, self.progress) = (Step::Moving, (0, total));
+        Some(ask)
     }
 
     /// Останавливает после текущей книги.
@@ -81,23 +181,55 @@ impl Sift {
     pub fn ui(&mut self, ctx: &egui::Context, look: Look, blocked: Option<&str>) -> Option<Act> {
         let mut act = None;
         let mut start = false;
-        let shown_at = egui::Modal::new(egui::Id::unique("sift")).show(ctx, |ui| {
-            ui.set_width(500.0);
-            ui.heading(t("Разобрать «Прочее»", "Sort out “Other”"));
+        let moving = self.moving();
+        let stopping = self.stop.load(Ordering::Relaxed);
+        // у каждого шага своё окошко, иначе после длинного списка остаётся пустое место
+        let part = match self.step {
+            Step::Looking => 0,
+            Step::Plan(_) | Step::Pick(_) => 1,
+            Step::Moving => 2,
+            _ => 3,
+        };
+        let shown_at = egui::Modal::new(egui::Id::unique(("sift", part))).show(ctx, |ui| {
+            let wide = matches!(self.step, Step::Pick(_));
+            ui.set_width(if wide { (ctx.content_rect().width() - 80.0).clamp(500.0, 1000.0) } else { 500.0 });
+            ui.heading(if self.adult { t("Собрать 18+", "Collect 18+") } else { t("Разобрать «Прочее»", "Sort out “Other”") });
             ui.add_space(8.0);
             let note = |ui: &mut egui::Ui, s: &str| ui.add(Label::new(RichText::new(s).weak()).wrap());
-            match &self.step {
+            match &mut self.step {
                 Step::Looking | Step::Moving => {
                     let (done, total) = self.progress;
-                    let text = match (self.moving(), self.stop.load(Ordering::Relaxed)) {
+                    let text = match (moving, stopping) {
                         (true, true) => t("Останавливаю после текущей книги…", "Stopping after the current book…").to_string(),
                         (true, _) if total > 0 && done >= total => t("Обновляю списки серий…", "Updating the series lists…").to_string(),
                         (true, _) => tr!("Переношу книги: {done} из {total}", "Moving books: {done} of {total}"),
+                        (_, true) => t("Останавливаю…", "Stopping…").to_string(),
+                        _ if self.adult => {
+                            let left = if total > 0 { eta(self.started.elapsed().as_secs_f64(), done as u64, total as u64) } else { String::new() };
+                            tr!("Просматриваю книги: {done} из {total}{left}", "Looking through the books: {done} of {total}{left}")
+                        }
                         _ => tr!("Смотрю жанры книг: {done} из {total}", "Looking at the genres: {done} of {total}"),
                     };
                     ui.label(text);
                     ui.add_space(6.0);
                     look.bar(ui, if total > 0 { done as f32 / total as f32 } else { 0.0 }, None);
+                    if self.adult && !moving {
+                        ui.add_space(6.0);
+                        note(ui, t("Программа смотрит жанр, а если он ничего не говорит, то и сам текст. Пока ничего не переносится. Окно можно свернуть.", "The program looks at the genre, and if it says nothing, at the text itself. Nothing is moved yet. You can minimize the window."));
+                    }
+                }
+                Step::Pick(p) if p.books.is_empty() => {
+                    ui.label(t("Таких книг больше не нашлось.", "No more such books were found."));
+                }
+                Step::Pick(p) => {
+                    if let Some(path) = p.ui(ui, (ctx.content_rect().height() - 330.0).max(120.0)) {
+                        act = Some(Act::OpenBook(path));
+                    }
+                    ui.add_space(6.0);
+                    note(ui, t("Книги переедут в папку «18+», сами файлы не изменятся. Книги без галочки останутся на месте, и больше программа их не предложит.", "The books move to the “18+” folder, the files themselves do not change. Unticked books stay where they are, and the program will not suggest them again."));
+                    if let Some(b) = blocked {
+                        ui.add(Label::new(b).wrap());
+                    }
                 }
                 Step::Plan(plan) if plan.moves.is_empty() => {
                     ui.add(Label::new(t("Все книги здесь с такими жанрами, по которым раздел не понять. Переносить нечего.", "The genres of these books do not tell where they belong. There is nothing to move.")).wrap());
@@ -124,6 +256,10 @@ impl Sift {
                 }
                 Step::Done(d) => {
                     ui.label(tr!("Готово. Перенесено книг: {}", "Done. Books moved: {}", d.moved));
+                    if self.adult {
+                        ui.add_space(4.0);
+                        note(ui, t("Чтобы этих книг не было видно в программе, откройте «Вид» и включите «Скрыть 18+».", "To keep these books out of sight in the program, open “View” and turn on “Hide 18+”."));
+                    }
                     if !d.failed.is_empty() {
                         ui.add_space(4.0);
                         let first: Vec<_> = d.failed.iter().take(3).map(|s| s.as_str()).collect();
@@ -140,6 +276,23 @@ impl Sift {
                 Step::Moving => {
                     if ui.button(t("Остановить", "Stop")).clicked() {
                         self.halt();
+                    }
+                }
+                Step::Looking if self.adult => {
+                    if ui.button(t("Отмена", "Cancel")).clicked() {
+                        act = Some(Act::Close);
+                    }
+                    if ui.add_enabled(!stopping, egui::Button::new(t("Показать найденное", "Show what was found"))).clicked() {
+                        self.halt();
+                    }
+                }
+                Step::Pick(p) if !p.books.is_empty() => {
+                    if ui.button(t("Отмена", "Cancel")).clicked() {
+                        act = Some(Act::Close);
+                    }
+                    let n = p.count();
+                    if ui.add_enabled(blocked.is_none() && n > 0, look.main_button(&tr!("Перенести: {n}", "Move: {n}"))).clicked() {
+                        start = true;
                     }
                 }
                 Step::Plan(plan) if !plan.moves.is_empty() => {
@@ -165,7 +318,9 @@ impl Sift {
         if start {
             return self.start().map(Act::Ask);
         }
-        if act.is_none() && !self.moving() && shown_at.should_close() {
+        // долгий просмотр и снятые галочки не должны пропасть от случайного щелчка мимо окошка
+        let long = self.adult && matches!(self.step, Step::Looking | Step::Pick(_));
+        if act.is_none() && !self.moving() && !long && shown_at.should_close() {
             act = Some(Act::Close);
         }
         act

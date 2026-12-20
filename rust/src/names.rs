@@ -95,8 +95,7 @@ pub fn section_of(book: Option<&Book>) -> &'static str {
 }
 
 /// Путь книги внутри библиотеки.
-pub fn target_path(book: Option<&Book>, src_name: &str) -> PathBuf {
-    let section = section_of(book);
+pub fn target_path(section: &str, book: Option<&Book>, src_name: &str) -> PathBuf {
     let Some(b) = book else {
         return PathBuf::from(safe_name(section, 80)).join(safe_name(file_name(src_name), 80));
     };
@@ -183,7 +182,7 @@ mod tests {
             genres: vec!["sf_space".into()],
             ..Default::default()
         };
-        let path = |b: &Book| target_path(Some(b), "1.fb2").to_string_lossy().replace('\\', "/");
+        let path = |b: &Book| target_path(section_of(Some(b)), Some(b), "1.fb2").to_string_lossy().replace('\\', "/");
         assert_eq!(path(&b), "Фантастика/А/Азимов Айзек/Основание 1951.fb2");
         b.authors = vec!["Asimov".into()];
         assert_eq!(path(&b), "Проверить/Asimov/Основание 1951.fb2");

@@ -7,7 +7,7 @@ use crate::fb2::{self, Book};
 use crate::index::{self, Index};
 use crate::report::Report;
 use crate::source::{Item, Source};
-use crate::{genres, names, text};
+use crate::{adult, genres, names, text};
 use rayon::prelude::*;
 use sha1::{Digest, Sha1};
 use std::collections::{HashMap, HashSet};
@@ -84,10 +84,14 @@ enum Verdict {
     Take([u8; 20]), // отпечаток файла
 }
 
-fn prepare(item: Item, opt: &Options) -> Prepared {
+/// adult: в библиотеке есть раздел «18+», и новые такие книги идут туда.
+fn prepare(item: Item, opt: &Options, adult: bool) -> Prepared {
     let result = item.read().map(|data| {
         let book = fb2::parse(&data);
-        let section = names::section_of(book.as_ref());
+        let mut section = names::section_of(book.as_ref());
+        if adult && book.as_ref().is_some_and(|b| adult::check(section, b, &data)) {
+            section = adult::SECTION;
+        }
         let verdict = if opt.sections.as_ref().is_some_and(|s| !s.contains(section)) {
             Verdict::NotChosen
         } else if let Some(reason) = text::skip_reason(&data, book.as_ref(), &item.name, opt.min_pages) {
@@ -193,6 +197,7 @@ impl Library<'_> {
         item: &Item,
         data: &[u8],
         book: Option<&Book>,
+        section: &str,
         digest: [u8; 20],
     ) -> io::Result<(&'static str, PathBuf)> {
         if let Some(path) = self.seen.get(&digest) {
@@ -282,7 +287,7 @@ impl Library<'_> {
         }
 
         // 3. новая книга или другое издание
-        let base = names::target_path(book, &item.name);
+        let base = names::target_path(section, book, &item.name);
         let mut dest = base.clone();
         if self.taken(&dest) {
             if std::fs::read(root.join(&dest)).is_ok_and(|d| d == data) {
@@ -444,10 +449,10 @@ pub(crate) fn write_book(path: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 /// Готовит книги порциями на всех ядрах и отправляет дальше в исходном порядке.
-fn prepare_all(source: &Source, opt: &Options, send: mpsc::SyncSender<Vec<Prepared>>) {
+fn prepare_all(source: &Source, opt: &Options, adult: bool, send: mpsc::SyncSender<Vec<Prepared>>) {
     let (mut batch, mut size) = (Vec::new(), 0);
     let flush = |batch: &mut Vec<Item>| {
-        let ready = std::mem::take(batch).into_par_iter().map(|i| prepare(i, opt)).collect();
+        let ready = std::mem::take(batch).into_par_iter().map(|i| prepare(i, opt, adult)).collect();
         send.send(ready).is_ok() // не отправилось — значит, работу остановили
     };
     for item in source.items() {
@@ -499,7 +504,8 @@ pub fn run(
     // какая из похожих книг окажется первой. Остальные ядра тем временем готовят следующие.
     let (send, receive) = mpsc::sync_channel(1);
     std::thread::scope(|scope| -> io::Result<()> {
-        scope.spawn(move || prepare_all(source, opt, send));
+        let adult = adult::in_use(&root);
+        scope.spawn(move || prepare_all(source, opt, adult, send));
         let mut unread = 0; // сколько книг подряд не прочиталось
         for p in receive.into_iter().flatten() {
             if stop() {
@@ -553,7 +559,7 @@ fn handle(lib: &mut Library, report: &mut Option<Report>, item: &Item, r: Ready)
             (tr!("пропущено: {reason}", "skipped: {reason}"), String::new(), String::new())
         }
         Verdict::Take(digest) => {
-            let (status, dest) = lib.place(item, &r.data, r.book.as_ref(), digest)?;
+            let (status, dest) = lib.place(item, &r.data, r.book.as_ref(), r.section, digest)?;
             let dest = dest.to_string_lossy().into_owned();
             (status.to_string(), genres::shown(dest.split('\\').next().unwrap_or("")).to_string(), dest)
         }

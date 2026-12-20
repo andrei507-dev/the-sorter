@@ -592,7 +592,7 @@ fn first(lines: &[String]) -> String {
 }
 
 /// « · осталось примерно N мин» по объёму уже обработанного.
-fn eta(spent: f64, done: u64, need: u64) -> String {
+pub fn eta(spent: f64, done: u64, need: u64) -> String {
     if spent < 10.0 || done == 0 {
         return t(" · считаю, сколько осталось…", " · estimating the time left…").into();
     }

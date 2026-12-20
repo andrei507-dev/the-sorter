@@ -2,6 +2,7 @@
 //! В нём список книг для поиска и «Избранное».
 
 use crate::edit::{Change, Edit};
+use crate::adult::{self, Found, Sign};
 use crate::{fb2, genres, names, text};
 use rayon::prelude::*;
 use rusqlite::{functions::FunctionFlags, params, Connection, OptionalExtension, Row, ToSql};
@@ -157,6 +158,15 @@ fn sections_of(db: &Connection) -> rusqlite::Result<Vec<String>> {
     db.prepare("SELECT DISTINCT section FROM books WHERE section != ''")?.query_map([], |r| r.get(0))?.collect()
 }
 
+/// Условие запроса: книги «18+» не показывать, если их скрыли. field — «section» или «b.section».
+fn visible(field: &str) -> &'static str {
+    match (adult::hidden(), field) {
+        (false, _) => "1",
+        (_, "b.section") => "b.section != '18+'",
+        _ => "section != '18+'",
+    }
+}
+
 pub struct Index {
     library: PathBuf,
     db: Connection,
@@ -176,6 +186,7 @@ impl Index {
              CREATE TABLE IF NOT EXISTS favorites(path TEXT PRIMARY KEY, added REAL);
              CREATE TABLE IF NOT EXISTS edits(
                  path TEXT PRIMARY KEY, year TEXT, section TEXT, before BLOB, digest BLOB, home TEXT);
+             CREATE TABLE IF NOT EXISTS not_adult(path TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS info(key TEXT PRIMARY KEY, value);",
         )?;
         let has_pages = db.prepare("SELECT 1 FROM pragma_table_info('books') WHERE name='pages'")?.exists([])?;
@@ -245,6 +256,7 @@ impl Index {
         delete(&t, old)?;
         insert(&t, &row)?;
         t.execute("UPDATE OR REPLACE favorites SET path=?2 WHERE path=?1", [old, new])?;
+        t.execute("UPDATE OR REPLACE not_adult SET path=?2 WHERE path=?1", [old, new])?;
         t.execute("DELETE FROM edits WHERE path=?1", [old])?;
         if let Some(e) = edit {
             write_edit(&t, new, e)?;
@@ -255,7 +267,7 @@ impl Index {
     }
 
     pub fn count(&self) -> Result<usize> {
-        Ok(self.db.query_row("SELECT COUNT(*) FROM books", [], |r| r.get(0))?)
+        Ok(self.db.query_row(&format!("SELECT COUNT(*) FROM books WHERE {}", visible("section")), [], |r| r.get(0))?)
     }
 
     /// Размер всех книг в байтах, посчитанный при последнем обновлении.
@@ -334,7 +346,7 @@ impl Index {
         if m.is_empty() {
             return Ok((Vec::new(), 0));
         }
-        let found = "id IN (SELECT rowid FROM books_fts WHERE books_fts MATCH ?1)";
+        let found = format!("id IN (SELECT rowid FROM books_fts WHERE books_fts MATCH ?1) AND {}", visible("section"));
         let total = self.db.query_row(&format!("SELECT COUNT(*) FROM books WHERE {found}"), [&m], |r| r.get(0))?;
         let sql = format!("SELECT {FIELDS} FROM books WHERE {found} ORDER BY {ORDER} LIMIT {SEARCH_LIMIT}");
         Ok((self.list(&sql, [&m])?, total))
@@ -363,6 +375,7 @@ impl Index {
         if rules.is_empty() {
             return Ok((Vec::new(), 0));
         }
+        rules.push(visible("section"));
         let filter = rules.join(" AND ");
         let total = self.db.query_row(&format!("SELECT COUNT(*) FROM books WHERE {filter}"), &args[..], |r| r.get(0))?;
         // серия показывается по номерам, книги без номера в конце
@@ -379,7 +392,7 @@ impl Index {
 
     /// Все серии по алфавиту и число книг в каждой.
     pub fn series(&self) -> Result<Vec<(String, usize)>> {
-        let mut q = self.db.prepare("SELECT series, COUNT(*) FROM books WHERE series != '' GROUP BY series")?;
+        let mut q = self.db.prepare(&format!("SELECT series, COUNT(*) FROM books WHERE series != '' AND {} GROUP BY series", visible("section")))?;
         let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let mut v: Vec<(String, usize)> = rows.collect::<rusqlite::Result<_>>()?;
         // сначала русские названия, потом латинские, потом цифры; кавычки и тире в начале не в счёт
@@ -397,10 +410,11 @@ impl Index {
 
     /// Разделы библиотеки и число книг в каждом.
     pub fn sections(&self) -> Result<Vec<(String, usize)>> {
-        let mut q = self.db.prepare(
-            r"SELECT section, COUNT(*) FROM books WHERE section != ''
+        let mut q = self.db.prepare(&format!(
+            r"SELECT section, COUNT(*) FROM books WHERE section != '' AND {}
               GROUP BY section ORDER BY section LIKE '\_%' ESCAPE '\', section COLLATE NOCASE",
-        )?;
+            visible("section")
+        ))?;
         let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -410,6 +424,31 @@ impl Index {
         let mut q = self.db.prepare("SELECT path FROM books WHERE section=?1 ORDER BY path")?;
         let rows = q.query_map([section], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Все книги без аннотаций: путь, автор с названием, раздел.
+    pub fn titles(&self) -> Result<Vec<Found>> {
+        let mut q = self.db.prepare("SELECT path, author, title, section FROM books ORDER BY path")?;
+        let rows = q.query_map([], |r| {
+            let (author, title): (String, String) = (r.get(1)?, r.get(2)?);
+            Ok(Found { path: r.get(0)?, title: if author.is_empty() { title } else { format!("{author} — {title}") }, section: r.get(3)?, sign: Sign::Genre })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Книги, которые не нужно предлагать в «18+»: вы сняли с них галочку или сами выбрали им жанр.
+    pub fn kept(&self) -> Result<HashSet<String>> {
+        let mut q = self.db.prepare("SELECT path FROM not_adult UNION SELECT path FROM edits WHERE section IS NOT NULL")?;
+        let rows = q.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn keep(&mut self, paths: &[String]) -> Result<()> {
+        let t = self.db.transaction()?;
+        for p in paths {
+            t.execute("INSERT OR IGNORE INTO not_adult(path) VALUES (?1)", [p])?;
+        }
+        Ok(t.commit()?)
     }
 
     /// Буквы, с которых начинаются фамилии авторов раздела: русские, латинские, «#».
@@ -460,7 +499,7 @@ impl Index {
     pub fn favorites(&self) -> Result<Vec<Entry>> {
         let fields = FIELDS.split(", ").map(|f| format!("b.{f}")).collect::<Vec<_>>().join(", ");
         self.list(
-            &format!("SELECT {fields} FROM favorites f JOIN books b ON b.path = f.path ORDER BY f.added DESC"),
+            &format!("SELECT {fields} FROM favorites f JOIN books b ON b.path = f.path WHERE {} ORDER BY f.added DESC", visible("b.section")),
             [],
         )
     }

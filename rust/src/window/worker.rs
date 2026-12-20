@@ -2,6 +2,7 @@
 
 use fb2sorter::lang::t;
 use eframe::egui;
+use fb2sorter::adult;
 use fb2sorter::edit::{self, Change};
 use fb2sorter::sift::{self, Done, Plan};
 use fb2sorter::index::{Entry, Filter, Index, Result};
@@ -23,6 +24,8 @@ pub enum Ask {
     Undo(Vec<String>), // вернуть книгу, какой она была до исправлений
     Sift(Arc<AtomicBool>),             // посмотреть, что можно забрать из «Прочего»
     Carry(Arc<Plan>, Arc<AtomicBool>), // перенести
+    FindAdult(Arc<AtomicBool>),        // найти книги «18+»
+    CarryAdult { plan: Plan, keep: Vec<String>, stop: Arc<AtomicBool> }, // keep — эти больше не предлагать
     Reload, // индекс обновился, списки нужно прочитать заново
 }
 
@@ -37,6 +40,7 @@ pub enum Answer {
     Edited { done: Vec<String>, failed: Vec<String> }, // новые пути книг и ошибки
     Sifting(usize, usize),
     Planned(Plan),
+    FoundAdult(adult::Search),
     Carried(Done),
     SiftFailed(String),
     Failed(String),
@@ -139,6 +143,14 @@ fn each(ix: &mut Index, paths: Vec<String>, out: &Out, act: impl Fn(&mut Index, 
     out.send(Answer::Edited { done, failed });
 }
 
+fn carry(ix: &mut Index, plan: &Plan, list: &Path, stop: &AtomicBool, out: &Out) {
+    let progress = |done, total| out.send(Answer::Sifting(done, total));
+    match sift::carry(ix, plan, list, &progress, &|| stop.load(Ordering::Relaxed)) {
+        Ok(done) => out.send(Answer::Carried(done)),
+        Err(e) => out.send(Answer::SiftFailed(e.to_string())),
+    }
+}
+
 fn answer(ix: &mut Index, ask: Ask, out: &Out) -> Result<()> {
     match ask {
         Ask::Edit(paths, change) => each(ix, paths, out, |ix, path| edit::apply(ix, path, &change)),
@@ -152,12 +164,18 @@ fn answer(ix: &mut Index, ask: Ask, out: &Out) -> Result<()> {
         }
         Ask::Carry(plan, stop) => {
             let list = sift::free_list(ix.library());
-            let progress = |done, total| out.send(Answer::Sifting(done, total));
-            match sift::carry(ix, &plan, &list, &progress, &|| stop.load(Ordering::Relaxed)) {
-                Ok(done) => out.send(Answer::Carried(done)),
+            carry(ix, &plan, &list, &stop, out);
+        }
+        Ask::FindAdult(stop) => {
+            match adult::search(ix, &|done, total| out.send(Answer::Sifting(done, total)), &|| stop.load(Ordering::Relaxed)) {
+                Ok(found) => out.send(Answer::FoundAdult(found)),
                 Err(e) => out.send(Answer::SiftFailed(e.to_string())),
             }
         }
+        Ask::CarryAdult { plan, keep, stop } => match ix.keep(&keep).and_then(|_| Ok(adult::free_list(ix.library())?)) {
+            Ok(list) => carry(ix, &plan, &list, &stop, out),
+            Err(e) => out.send(Answer::SiftFailed(e.to_string())),
+        },
         Ask::Open { .. } => {}
         Ask::Reload => lists(ix, out)?,
         Ask::Favorites => out.send(Answer::Favorites(ix.favorites()?)),

@@ -14,6 +14,7 @@ mod shot;
 mod sort_tab;
 mod worker;
 
+use fb2sorter::adult;
 use fb2sorter::lang::{self, english, t};
 use fb2sorter::tr;
 use eframe::egui::{self, Align, Panel};
@@ -77,6 +78,7 @@ impl Window {
         ctx.options_mut(|o| o.zoom_with_keyboard = false); // Ctrl и плюс меняют только шрифт
         let look = set.get("look").and_then(look::by_key).unwrap_or(Look::Dark);
         look.apply(ctx, &set);
+        adult::set_hidden(set.get("hide_adult") == Some("1"));
         let (ask, answers) = worker::start(ctx.clone());
         let mut search = Search::new();
         search.side_open = set.get("side_panel") != Some("0");
@@ -215,6 +217,11 @@ impl Window {
                         s.planned(plan);
                     }
                 }
+                Answer::FoundAdult(found) => {
+                    if let Some(s) = &mut self.sift {
+                        s.found(found);
+                    }
+                }
                 Answer::Carried(done) => {
                     if let Some(s) = &mut self.sift {
                         s.done(done);
@@ -335,6 +342,21 @@ impl Window {
             }
         }
         ui.separator();
+        let mut hide = adult::hidden();
+        let hint = t("Книг раздела «18+» не будет ни в поиске, ни в списках, ни в избранном. Сами файлы остаются в папке библиотеки", "Books of the “18+” section disappear from the search, the lists and the favorites. The files stay in the library folder");
+        if ui.checkbox(&mut hide, t("Скрыть 18+", "Hide 18+")).on_hover_text(hint).changed() {
+            self.hide_adult(hide);
+        }
+        let free = !self.sort.running() && self.indexing.is_none() && self.opened.is_dir();
+        let collect = ui.add_enabled(free, egui::Button::new(t("Собрать 18+…", "Collect 18+…")));
+        let hint = t("Найти такие книги во всей библиотеке. Сначала покажу список", "Find such books in the whole library. You see the list first");
+        if collect.on_hover_text(hint).on_disabled_hover_text(t("Подождите, пока закончится сортировка или обновление индекса", "Wait until the sorting or the index update finishes")).clicked() {
+            let (dialog, ask) = sift::Sift::new_adult();
+            self.sift = Some(dialog);
+            self.send(ask);
+            ui.close();
+        }
+        ui.separator();
         ui.label("Язык / Language");
         for (on, name) in [(false, "Русский"), (true, "English")] {
             if ui.selectable_label(english() == on, name).clicked() && english() != on {
@@ -342,6 +364,19 @@ impl Window {
                 self.set_language(ui.ctx(), on);
                 ui.close();
             }
+        }
+    }
+
+    /// Скрывает или показывает раздел «18+» во всей программе.
+    fn hide_adult(&mut self, on: bool) {
+        adult::set_hidden(on);
+        self.set.save(&[("hide_adult", if on { "1" } else { "0" }.into())]);
+        if on && self.search.filter.section.as_deref() == Some(adult::SECTION) {
+            self.search.filter = Filter::default();
+            self.search.list.show(Vec::new());
+        }
+        if !self.opened.as_os_str().is_empty() {
+            self.send(Ask::Reload);
         }
     }
 
@@ -467,7 +502,13 @@ impl Window {
             None
         };
         match self.sift.as_mut().and_then(|s| s.ui(ctx, self.look, blocked)) {
-            Some(sift::Act::Ask(ask)) => self.send(ask),
+            Some(sift::Act::Ask(ask)) => {
+                if matches!(ask, Ask::CarryAdult { .. }) {
+                    self.sort.allow(adult::SECTION, &mut self.set);
+                }
+                self.send(ask);
+            }
+            Some(sift::Act::OpenBook(path)) => open_path(&self.opened.join(path)),
             Some(sift::Act::OpenList(list)) => open_path(&list),
             Some(sift::Act::Close) => {
                 if let Some(s) = self.sift.take() {
