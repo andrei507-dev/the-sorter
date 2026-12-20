@@ -198,6 +198,16 @@ pub(crate) fn head(raw: &[u8]) -> &[u8] {
     head.iter().rposition(|b| *b == b'<').map_or(head, |i| &head[..i])
 }
 
+/// Аннотация по абзацам, каждый с новой строки.
+pub(crate) fn annotation_lines(raw: &[u8]) -> String {
+    static BREAK: LazyLock<Regex> = LazyLock::new(|| re(r"</(?:\w+:)?(?:p|v|subtitle|text-author)>|<(?:\w+:)?(?:empty-line|br)\b[^>]*>"));
+    let text = decode(head(raw));
+    let info = TITLE_INFO.captures(&text).map_or("", |c| c.get(1).map_or("", |m| m.as_str()));
+    let flat = find(&ANNOTATION, info).split_whitespace().collect::<Vec<_>>().join(" ");
+    let lines = BREAK.replace_all(&flat, "\n");
+    lines.lines().map(clean).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
 /// Имена из всех тегов <author> по порядку, у безымянных — пустая строка.
 fn author_names(info: &str) -> Vec<String> {
     let name = |a: &str| {

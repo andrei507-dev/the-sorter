@@ -1,7 +1,7 @@
 //! Снимок окна для проверки без мышки:
 //! --shot файл.bmp [--tab sort|favorites] [--query слова] [--genre жанр] [--series серия] [--look dark|light|usual] [--accent amber]
 //! [--start] начать сортировку, [--dry] пробный прогон, [--stop-after секунд] остановить, [--wait секунд] ждать до снимка,
-//! [--lang en] язык, [--help-page] открыть справку, [--mark строк] выбрать несколько книг, [--edit] открыть «Исправить», [--new-genre название], [--sift] открыть разбор «Прочего», [--adult] собрать «18+», [--carry] и перенести книги, [--hide] скрыть «18+», [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
+//! [--lang en] язык, [--help-page] открыть справку, [--mark строк] выбрать несколько книг, [--edit] открыть «Исправить», [--new-genre название], [--right x,y] и щёлкнуть правой кнопкой, [--sift] открыть разбор «Прочего», [--adult] собрать «18+», [--carry] и перенести книги, [--hide] скрыть «18+», [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
 
 use fb2sorter::lang::t;
 use crate::colors::Colors;
@@ -75,6 +75,19 @@ impl Window {
         }
         if sorting {
             self.sort.start(ctx, &mut self.set, true);
+        }
+    }
+
+    /// Щелчок правой кнопкой для снимка с открытым меню.
+    pub fn shot_click(&self, input: &mut egui::RawInput) {
+        let Some(n) = self.shot.as_ref().map(|s| s.frames).filter(|_| self.edit.is_some()) else { return };
+        let args: Vec<String> = std::env::args().collect();
+        let Some((x, y)) = args.iter().position(|a| a == "--right").and_then(|i| args.get(i + 1)?.split_once(',')) else { return };
+        let pos = egui::pos2(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+        input.events.push(egui::Event::PointerMoved(pos));
+        if n == 8 || n == 10 {
+            let button = egui::PointerButton::Secondary;
+            input.events.push(egui::Event::PointerButton { pos, button, pressed: n == 8, modifiers: Default::default() });
         }
     }
 

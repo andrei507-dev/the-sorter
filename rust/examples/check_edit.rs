@@ -27,6 +27,7 @@ fn main() {
             author: some("Новый"),
             title: some("Название"),
             series: some("Серия"),
+            annotation: some("Абзац первый\nи второй"),
             num: Some(format!("{}", i % 9)),
             year: Some(format!("{}", 1900 + i % 100)),
             section: Some(section.clone()),

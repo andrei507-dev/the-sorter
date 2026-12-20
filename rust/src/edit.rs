@@ -1,4 +1,4 @@
-//! Исправление книги в библиотеке: автор, название, серия, год и жанр вписываются в сам файл fb2.
+//! Исправление книги в библиотеке: автор, название, серия, год, жанр и аннотация вписываются в сам файл fb2.
 //! Меняются только нужные байты описания, остальная книга остаётся такой же до последнего знака.
 
 use crate::fb2::{self, Book};
@@ -22,6 +22,7 @@ pub struct Change {
     pub series: Option<String>, // пустая строка убирает серию
     pub num: Option<String>,    // номер в серии, пустая строка убирает номер
     pub year: Option<String>,
+    pub annotation: Option<String>, // каждый абзац с новой строки, пустая строка убирает аннотацию
     pub section: Option<String>, // жанр, то есть раздел библиотеки
 }
 
@@ -34,6 +35,7 @@ impl Change {
             title: self.title.or(old.title),
             series: self.series.or(old.series),
             year: self.year.or(old.year),
+            annotation: self.annotation.or(old.annotation),
             section: self.section.or(old.section),
         }
     }
@@ -56,6 +58,7 @@ impl Change {
             b.series_num.clear();
         }
         set(&mut b.year, &self.year);
+        set(&mut b.annotation, &self.annotation.as_deref().map(tidy));
         b
     }
 }
@@ -69,6 +72,16 @@ fn authors(s: &str) -> Vec<String> {
 pub fn tidy(s: &str) -> String {
     let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// То же для текста из нескольких абзацев, пустые строки не нужны.
+pub fn tidy_lines(s: &str) -> String {
+    s.lines().map(tidy).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+/// Аннотация книги по абзацам.
+pub fn annotation(path: &Path) -> io::Result<String> {
+    Ok(fb2::annotation_lines(&sorting::read_head(path)?))
 }
 
 /// Запись об исправленной книге: по ней книгу можно вернуть, а сортировка узнаёт её исходник.
@@ -88,6 +101,8 @@ static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s-u)<(?:\w+:)?dat
 static AUTHOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s-u)<(?:\w+:)?author\b[^>]*>.*?</(?:\w+:)?author>").unwrap());
 static TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s-u)<(?:\w+:)?book-title\b(?:[^>]*/>|[^>]*>.*?</(?:\w+:)?book-title>)").unwrap());
+static ANNOTATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s-u)<(?:\w+:)?annotation\b(?:[^>]*/>|[^>]*>.*?</(?:\w+:)?annotation>)").unwrap());
 static SERIES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s-u)</?(?:\w+:)?sequence\b[^>]*>").unwrap());
 static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s-u)\bname\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap());
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s-u)\bnumber\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap());
@@ -161,6 +176,21 @@ fn set_title(desc: &[u8], tag: &str, title: &str) -> Vec<u8> {
         return splice(desc, m.range(), &new);
     }
     let after = AUTHOR.find_iter(desc).last().or_else(|| GENRE.find_iter(desc).last());
+    let at = after.map_or(0, |m| m.end());
+    splice(desc, at..at, &new)
+}
+
+fn set_annotation(desc: &[u8], tag: &str, text: &str) -> Vec<u8> {
+    if text.is_empty() {
+        return ANNOTATION.replace_all(desc, &b""[..]).into_owned();
+    }
+    let lines: Vec<String> = text.lines().map(|l| format!("<{tag}p>{}</{tag}p>", escape(l))).collect();
+    let new = format!("<{tag}annotation>{}</{tag}annotation>", lines.join("\n")).into_bytes();
+    if let Some(m) = ANNOTATION.find(desc) {
+        return splice(desc, m.range(), &new);
+    }
+    // по правилам fb2 аннотация стоит сразу после названия
+    let after = [&*TITLE, &*AUTHOR, &*GENRE].into_iter().find_map(|r| r.find_iter(desc).last());
     let at = after.map_or(0, |m| m.end());
     splice(desc, at..at, &new)
 }
@@ -251,6 +281,9 @@ pub fn patch(raw: &[u8], change: &Change) -> Result<Vec<u8>> {
     }
     if let Some(s) = &change.title {
         desc = set_title(&desc, &tag, s);
+    }
+    if let Some(s) = &change.annotation {
+        desc = set_annotation(&desc, &tag, s);
     }
     if change.series.is_some() || change.num.is_some() {
         desc = set_series(&desc, &tag, change.series.as_deref(), change.num.as_deref());
@@ -361,6 +394,9 @@ pub fn apply(ix: &mut Index, path: &str, change: &Change) -> Result<String> {
     let mut change = change.clone();
     for s in [&mut change.author, &mut change.title, &mut change.series].into_iter().flatten() {
         *s = tidy(s);
+    }
+    if let Some(s) = &mut change.annotation {
+        *s = tidy_lines(s);
     }
     if let Some(s) = &mut change.section {
         *s = genres::find_or_new(s)?.to_string(); // новый жанр появляется вместе с первой книгой
@@ -504,6 +540,23 @@ mod tests {
     }
 
     #[test]
+    fn writes_annotation() {
+        for old in ["", "<annotation/>", "<annotation><p>Был</p>\n <p><strong>один</strong>&nbsp;текст</p><empty-line/><p>ещё</p></annotation>"] {
+            for date in ["", "<date>1961</date>"] {
+                let raw = book("Лем", "Солярис", "<genre>sf</genre>", &format!("{old}{date}"), "<p>а</p>");
+                let was = fb2::annotation_lines(&raw);
+                assert_eq!(was, if old.len() > 20 { "Был\nодин текст\nещё" } else { "" });
+                let write = |raw: &[u8], s: &str| patch(raw, &Change { annotation: Some(s.into()), ..Default::default() }).unwrap();
+                let new = write(&raw, "Первый <абзац> & ещё\n«Второй»");
+                assert_eq!(fb2::annotation_lines(&new), "Первый <абзац> & ещё\n«Второй»");
+                assert_eq!(fb2::parse(&new).unwrap().annotation, "Первый <абзац> & ещё «Второй»");
+                assert_eq!(restore(&new, &description(&raw).unwrap()).unwrap(), raw);
+                assert_eq!(fb2::parse(&write(&new, "")).unwrap().annotation, "");
+            }
+        }
+    }
+
+    #[test]
     fn moves_remembers_and_returns() {
         let dir = std::env::temp_dir().join(format!("sorter-edit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -554,7 +607,7 @@ mod tests {
 
         let mut ix = open();
         // автор, название и серия: книга переезжает, а при сортировке узнаётся и по прежним
-        let c = Change { author: Some("Лемм  Станислав".into()), title: Some("Океан".into()), series: Some("Другой".into()), ..Default::default() };
+        let c = Change { author: Some("Лемм  Станислав".into()), title: Some("Океан".into()), series: Some("Другой".into()), annotation: Some("Раз\n\nДва".into()), ..Default::default() };
         let new = apply(&mut ix, &new, &c).unwrap();
         assert_eq!(new, r"Проза\Л\Лемм Станислав\Океан 1961.fb2");
         assert_eq!(ix.favorites().unwrap()[0].author, "Лемм Станислав");
@@ -565,7 +618,7 @@ mod tests {
         let s = sort();
         assert_eq!((s.copied, s.replaced), (0, 1));
         let b = fb2::parse(&std::fs::read(lib.join(&new)).unwrap()).unwrap();
-        assert_eq!((b.authors[0].as_str(), b.title.as_str(), b.series.as_str(), b.year.as_str()), ("Лемм Станислав", "Океан", "Другой", "1961"));
+        assert_eq!((b.authors[0].as_str(), b.title.as_str(), b.series.as_str(), b.year.as_str(), b.annotation.as_str()), ("Лемм Станислав", "Океан", "Другой", "1961", "Раз Два"));
         assert_eq!(sort().copied, 0);
         let mut ix = open();
 

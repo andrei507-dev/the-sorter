@@ -1,14 +1,16 @@
-//! Окошко «Исправить книгу»: автор, название, серия, год и жанр.
+//! Окошко «Исправить книгу»: автор, название, серия, год, жанр и аннотация.
 
+use crate::field;
 use crate::look::Look;
 use crate::worker::Ask;
-use eframe::egui::{self, Align, ComboBox, Label, RichText, TextEdit};
-use fb2sorter::edit::{tidy, Change};
+use eframe::egui::{self, Align, ComboBox, Label, RichText, ScrollArea};
+use fb2sorter::edit::{self, tidy, tidy_lines, Change};
 use fb2sorter::genres::{self, shown};
 use fb2sorter::index::Entry;
 use fb2sorter::lang::{english, t};
 use fb2sorter::tr;
 use std::collections::HashSet;
+use std::path::Path;
 
 /// Что видно в окошке. Пусто — у выбранных книг это разное или не указано.
 #[derive(Clone, Default)]
@@ -19,6 +21,7 @@ struct Fields {
     num: String,
     year: String,
     section: String,
+    annotation: String,
 }
 
 pub struct EditBook {
@@ -39,7 +42,7 @@ const WIDTH: f32 = 380.0; // ширина длинных полей
 const MANY: usize = 1000; // сколько книг можно исправить за один раз
 
 impl EditBook {
-    pub fn new(books: &[Entry], edited: &HashSet<String>) -> Self {
+    pub fn new(books: &[Entry], edited: &HashSet<String>, library: &Path) -> Self {
         // у нескольких книг показываем только то, что у всех одинаково
         let same = |get: fn(&Entry) -> &String| {
             let first = books.first().map(get).cloned().unwrap_or_default();
@@ -48,6 +51,8 @@ impl EditBook {
         let mut was =
             Fields { author: same(|b| &b.author), series: same(|b| &b.series), year: same(|b| &b.year), section: same(|b| &b.section), ..Default::default() };
         if let [b] = books {
+            // в списке аннотация хранится одной строкой, абзацы берём из самой книги
+            was.annotation = edit::annotation(&library.join(&b.path)).unwrap_or_else(|_| b.annotation.clone());
             (was.title, was.num) = (b.title.clone(), b.num.clone()); // у каждой книги свои, сразу всем их не меняем
         }
         EditBook {
@@ -89,6 +94,7 @@ impl EditBook {
             num: if series.as_deref() == Some("") { None } else { new(&now.num, &was.num) },
             series,
             year: new(&now.year, &was.year),
+            annotation: Some(tidy_lines(&now.annotation)).filter(|a| *a != tidy_lines(&was.annotation)),
             section,
         }
     }
@@ -96,6 +102,7 @@ impl EditBook {
     /// Ok(что сделать) или Err(()) — закрыть окошко. blocked — почему сейчас исправлять нельзя.
     pub fn ui(&mut self, ctx: &egui::Context, look: Look, blocked: Option<&str>) -> Option<Result<Ask, ()>> {
         let mut answer = None;
+        let mut writing = false; // в аннотации Enter начинает новый абзац
         let shown_at = egui::Modal::new(egui::Id::unique("edit")).show(ctx, |ui| {
             ui.set_width(500.0);
             ui.heading(if self.paths.len() == 1 { t("Исправить книгу", "Edit book") } else { t("Исправить книги", "Edit books") });
@@ -105,11 +112,8 @@ impl EditBook {
             egui::Grid::new("edit").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                 let one = self.paths.len() == 1;
                 let hint = if one { "" } else { t("не менять", "leave as is") };
-                fn field<'a>(s: &'a mut String, hint: &'static str, width: f32, limit: usize) -> TextEdit<'a> {
-                    TextEdit::singleline(s).hint_text(hint).char_limit(limit).desired_width(width)
-                }
                 ui.label(t("Автор:", "Author:"));
-                let first = ui.add(field(&mut self.now.author, hint, WIDTH, 300));
+                let first = field::line(ui, &mut self.now.author, "author", hint, WIDTH, 300);
                 let first = first.on_hover_text(t("Сначала фамилия, потом имя. Несколько авторов пишите через точку с запятой", "Last name first, then the first name. Separate several authors with a semicolon"));
                 if self.new_genre.is_none() && std::mem::take(&mut self.focus) {
                     first.request_focus();
@@ -117,28 +121,36 @@ impl EditBook {
                 ui.end_row();
                 if one {
                     ui.label(t("Название:", "Title:"));
-                    ui.add(field(&mut self.now.title, hint, WIDTH, 300));
+                    field::line(ui, &mut self.now.title, "title", hint, WIDTH, 300);
                     ui.end_row();
                 }
                 ui.label(t("Серия:", "Series:"));
                 ui.horizontal(|ui| {
                     if !one {
-                        ui.add(field(&mut self.now.series, hint, WIDTH, 200));
+                        field::line(ui, &mut self.now.series, "series", hint, WIDTH, 200);
                         return;
                     }
-                    ui.add(field(&mut self.now.series, hint, WIDTH - 100.0, 200));
+                    field::line(ui, &mut self.now.series, "series", hint, WIDTH - 100.0, 200);
                     ui.label("№");
-                    ui.add(field(&mut self.now.num, hint, 60.0, 6)).on_hover_text(t("Номер книги в серии", "Number of the book in the series"));
+                    field::line(ui, &mut self.now.num, "num", hint, 60.0, 6).on_hover_text(t("Номер книги в серии", "Number of the book in the series"));
                     self.now.num.retain(|c| c.is_ascii_digit());
                 });
                 ui.end_row();
                 ui.label(t("Год:", "Year:"));
-                ui.add(field(&mut self.now.year, hint, 110.0, 4));
+                field::line(ui, &mut self.now.year, "year", hint, 110.0, 4);
                 self.now.year.retain(|c| c.is_ascii_digit());
                 ui.end_row();
                 ui.label(t("Жанр:", "Genre:"));
                 self.genres(ui);
                 ui.end_row();
+                if one {
+                    ui.label(t("Аннотация:", "Annotation:"));
+                    let height = (ctx.content_rect().height() - 520.0).clamp(60.0, 220.0);
+                    ScrollArea::vertical().id_salt("annotation").max_height(height).min_scrolled_height(height).show(ui, |ui| {
+                        writing = field::area(ui, &mut self.now.annotation, "annotation", WIDTH, 3, 20_000).has_focus();
+                    });
+                    ui.end_row();
+                }
             });
             ui.add_space(10.0);
             let change = self.change();
@@ -179,7 +191,7 @@ impl EditBook {
                     }
                     let ready = free && !bad_year && !no_name && !no_author && !no_series && change != Change::default();
                     let save = ui.add_enabled(ready, look.main_button(t("Сохранить", "Save")));
-                    if save.clicked() || (ready && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                    if save.clicked() || (ready && !writing && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                         answer = Some(Ok(Ask::Edit(self.paths.clone(), change)));
                     }
                     if self.busy {
@@ -213,7 +225,7 @@ impl EditBook {
             let mut back = false;
             ui.horizontal(|ui| {
                 let hint = t("Название, например Спорт", "Name, for example Sports");
-                let field = ui.add(TextEdit::singleline(name).hint_text(hint).char_limit(40).desired_width(280.0));
+                let field = field::line(ui, name, "genre", hint, 280.0, 40);
                 if std::mem::take(&mut self.focus) {
                     field.request_focus();
                 }

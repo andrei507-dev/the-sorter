@@ -140,7 +140,7 @@ The lists on the Search and Favorites tabs work the same way.
 - A double click, Enter or the “Open book” button opens it in your fb2 reader.
 - “Show in folder” opens Explorer at this file.
 - Click a column header to sort the list, and click again to reverse the order.
-- “Edit…” opens a dialog where you can change the author, title, series, year and genre of the book.
+- “Edit…” opens a dialog where you can change the author, title, series, year, genre and annotation of the book.
 - The right mouse button opens a menu with the same actions.
 - The up and down arrows, PageUp and PageDown move through the list.
 
@@ -151,11 +151,13 @@ Select a book and press “Edit…”. Change what you need and press “Save”
 - Author: the last name first, then the first name, for example “Lem Stanislaw”. Separate several authors with a semicolon. The book is kept in the folder of the first one.
 - Series and the number in it: if the book has no series, just type it. To remove the series, delete its name.
 - The year is four digits.
+- Annotation: start each paragraph on a new line. Bold text and links in it become plain text after editing. It can be changed for one book at a time.
+- The right mouse button opens a menu in any field: cut, copy, paste, select all.
 - The changes are written into the book file in the library. The program does not touch the originals.
 - The file gets a new name and moves to the folder of the new author or genre. The Favorites mark stays.
 - The old version does not come back when you sort again: the program remembers that you edited the book.
 - The genre you need is missing? Choose “New genre…” in the genre list and type a name, for example “Sports”. A folder with this name appears in the library, and you can pick the genre for other books. When no books are left in it, it disappears from the list by itself.
-- You can edit several books at once, up to 1000. Click them while holding Ctrl, or click the first one and then the last one with Shift. Ctrl+A selects the whole list. Then press “Edit…”. This is handy for putting a series together, or when the same author is written in different ways. The title and the number in the series can be changed for one book only.
+- You can edit several books at once, up to 1000. Click them while holding Ctrl, or click the first one and then the last one with Shift. Ctrl+A selects the whole list. Then press “Edit…”. This is handy for putting a series together, or when the same author is written in different ways. The title, the number in the series and the annotation can be changed for one book only.
 - To cancel your edits, open “Edit…” again and press “Restore original”. The book becomes exactly what it was.
 - Books cannot be edited while sorting or updating the index is running, please wait until it finishes.
 
@@ -254,5 +256,5 @@ Windows needs a program that reads fb2. If you have none, the “Show in folder�
 # New books are missing from the search
 Open the Search tab and wait until “Index is ready” appears at the bottom right (it is shown for 10 seconds), or press “Update index”.
 
-# “Checking the library…” is shown for a long time
+# “Checking the library…” is shown at the bottom right
 The program compares the list of books with the files in the folder, which takes time in a large library. Then “Updating the search index” appears: the program is reading the new books. You can already search at this point. Only the very first index has to be waited for.

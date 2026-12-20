@@ -3,6 +3,7 @@
 
 mod colors;
 mod edit;
+mod field;
 mod help;
 mod list;
 mod look;
@@ -252,7 +253,7 @@ impl Window {
             Action::ToggleFav => self.send(Ask::Toggle(book.path)),
             Action::Edit => {
                 let list = if self.tab == Tab::Favorites { &self.fav_list } else { &self.search.list };
-                self.edit = Some(edit::EditBook::new(&list.chosen(), &self.edited));
+                self.edit = Some(edit::EditBook::new(&list.chosen(), &self.edited, &self.opened));
             }
         }
     }
@@ -584,6 +585,10 @@ impl Window {
 }
 
 impl eframe::App for Window {
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        self.shot_click(input);
+    }
+
     /// Запоминает место окна и открытую вкладку.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if self.shot.is_some() {

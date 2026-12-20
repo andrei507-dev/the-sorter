@@ -193,15 +193,10 @@ impl Index {
         if !has_pages {
             db.execute_batch("ALTER TABLE books ADD COLUMN pages INTEGER")?;
         }
-        if !db.prepare("SELECT 1 FROM pragma_table_info('edits') WHERE name='author'")?.exists([])? {
-            db.execute_batch(
-                "BEGIN;
-                 ALTER TABLE edits ADD COLUMN title TEXT;
-                 ALTER TABLE edits ADD COLUMN series TEXT;
-                 ALTER TABLE edits ADD COLUMN num TEXT;
-                 ALTER TABLE edits ADD COLUMN author TEXT;
-                 COMMIT;",
-            )?;
+        for column in ["title", "series", "num", "author", "annotation"] {
+            if !db.prepare("SELECT 1 FROM pragma_table_info('edits') WHERE name=?1")?.exists([column])? {
+                db.execute_batch(&format!("ALTER TABLE edits ADD COLUMN {column} TEXT"))?;
+            }
         }
         db.execute_batch(
             "CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(
@@ -515,19 +510,26 @@ impl Index {
     }
 }
 
-const EDIT: &str = "path, year, section, before, digest, home, author, title, series, num";
+const EDIT: &str = "path, year, section, before, digest, home, author, title, series, num, annotation";
 
 fn read_edit(r: &Row) -> rusqlite::Result<(String, Edit)> {
-    let change =
-        Change { year: r.get(1)?, section: r.get(2)?, author: r.get(6)?, title: r.get(7)?, series: r.get(8)?, num: r.get(9)? };
+    let change = Change {
+        year: r.get(1)?,
+        section: r.get(2)?,
+        author: r.get(6)?,
+        title: r.get(7)?,
+        series: r.get(8)?,
+        num: r.get(9)?,
+        annotation: r.get(10)?,
+    };
     Ok((r.get(0)?, Edit { change, before: r.get(3)?, digest: r.get(4)?, home: r.get(5)? }))
 }
 
 fn write_edit(db: &Connection, path: &str, e: &Edit) -> rusqlite::Result<()> {
     let c = &e.change;
     db.execute(
-        &format!("INSERT OR REPLACE INTO edits({EDIT}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
-        params![path, c.year, c.section, e.before, e.digest, e.home, c.author, c.title, c.series, c.num],
+        &format!("INSERT OR REPLACE INTO edits({EDIT}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
+        params![path, c.year, c.section, e.before, e.digest, e.home, c.author, c.title, c.series, c.num, c.annotation],
     )?;
     Ok(())
 }
