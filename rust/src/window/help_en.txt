@@ -179,6 +179,13 @@ Erotic books are usually scattered all over the library. You can collect them in
 - “View”, “Hide 18+”: books of this section disappear from the search, the lists and the favorites. This is not a lock: the “18+” folder stays on the disk, and anyone can untick the box.
 - The list of where the books came from is in the “18+” folder itself.
 
+# Backups of your marks
+The Favorites, your book edits and the books you unticked in “Collect 18+” are kept in the index. The program can always rebuild the list of books, but these marks cannot be taken from anywhere else. So the program keeps a backup of them by itself:
+- next to the library, in the file “_Отметки.sqlite”. It is small and is updated after every change. Two more copies, “_Отметки 2.sqlite” and “_Отметки 3.sqlite”, hold the state of previous days;
+- if you like, in a second folder too: “View”, “Second folder for backups…”. Another disk, a USB stick, a cloud folder or a network folder such as \\computer\folder will do. A backup next to the library does not help if the disk itself fails. The cross next to the folder turns these backups off.
+
+If the index file is damaged or deleted, the program builds a new one and brings the marks back from the freshest backup. The damaged file stays next to it as “_индекс.sqlite.испорчен”, you can delete it.
+
 # Index
 To search quickly, the program keeps the list of books in a separate file, the index. It is updated automatically: right after sorting, and when the program opens the library. The progress is shown at the bottom right on any tab, and you can use the program meanwhile. Use the “Update index” button at the bottom right if you added or removed files in the library folder yourself while the program was open.
 

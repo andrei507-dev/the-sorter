@@ -215,6 +215,10 @@ impl Index {
         Ok(())
     }
 
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.db
+    }
+
     pub fn library(&self) -> &Path {
         &self.library
     }

@@ -1,9 +1,11 @@
 //! Вопросы к индексу задаёт отдельный поток, чтобы окно не замирало.
 
 use fb2sorter::lang::t;
+use fb2sorter::tr;
 use eframe::egui;
 use fb2sorter::adult;
 use fb2sorter::edit::{self, Change};
+use fb2sorter::marks;
 use fb2sorter::sift::{self, Done, Plan};
 use fb2sorter::index::{Entry, Filter, Index, Result};
 use fb2sorter::source::long_path;
@@ -27,6 +29,7 @@ pub enum Ask {
     FindAdult(Arc<AtomicBool>),        // найти книги «18+»
     CarryAdult { plan: Plan, keep: Vec<String>, stop: Arc<AtomicBool> }, // keep — эти больше не предлагать
     Reload, // индекс обновился, списки нужно прочитать заново
+    Backup, // сохранить копию отметок сейчас
 }
 
 pub enum Answer {
@@ -44,6 +47,7 @@ pub enum Answer {
     Carried(Done),
     SiftFailed(String),
     Failed(String),
+    Note(String), // короткое сообщение внизу окна
 }
 
 /// Ответ и номер библиотеки: ответы от прежней библиотеки окно пропускает.
@@ -88,8 +92,12 @@ fn run(questions: Receiver<Ask>, mut out: Out) {
                     stop = Arc::new(AtomicBool::new(false));
                     out.number = number;
                     index = None;
-                    open(&library).and_then(|ix| {
+                    open(&library).and_then(|(ix, note)| {
+                        if let Some(n) = note {
+                            out.send(Answer::Note(n));
+                        }
                         lists(&ix, &out)?;
+                        backup(ix.library().to_path_buf(), &out); // первая копия сразу, не дожидаясь изменений
                         index = Some(ix);
                         if update {
                             refresh(library, stop.clone(), out.clone());
@@ -110,11 +118,24 @@ fn run(questions: Receiver<Ask>, mut out: Out) {
     stop.store(true, Ordering::Relaxed);
 }
 
-fn open(library: &Path) -> Result<Index> {
+fn open(library: &Path) -> Result<(Index, Option<String>)> {
     if !library.is_dir() {
         return Err(t("папка библиотеки не найдена, укажите её на вкладке «Сортировка»", "the library folder was not found, set it on the Sorting tab").into());
     }
-    Index::open(&long_path(library))
+    marks::open(library)
+}
+
+/// Копия отметок пишется в своём потоке: вторая папка может быть сетевой и медленной.
+fn backup(library: PathBuf, out: &Out) {
+    let out = out.clone();
+    std::thread::spawn(move || {
+        let note = match marks::save(&library) {
+            Ok(None) => return,
+            Ok(Some(far)) => tr!("Не удалось сохранить копию отметок во второй папке: {far}", "Could not save the backup of marks in the second folder: {far}"),
+            Err(e) => tr!("Не удалось сохранить копию отметок: {e}", "Could not save the backup of marks: {e}"),
+        };
+        out.send(Answer::Note(note));
+    });
 }
 
 fn lists(ix: &Index, out: &Out) -> Result<()> {
@@ -152,7 +173,18 @@ fn carry(ix: &mut Index, plan: &Plan, list: &Path, stop: &AtomicBool, out: &Out)
 }
 
 fn answer(ix: &mut Index, ask: Ask, out: &Out) -> Result<()> {
+    // после этого отметки могли измениться
+    let marks = matches!(ask, Ask::Edit(..) | Ask::Undo(_) | Ask::Carry(..) | Ask::CarryAdult { .. } | Ask::Toggle(_) | Ask::Backup);
+    let done = act(ix, ask, out);
+    if marks {
+        backup(ix.library().to_path_buf(), out);
+    }
+    done
+}
+
+fn act(ix: &mut Index, ask: Ask, out: &Out) -> Result<()> {
     match ask {
+        Ask::Backup => {}
         Ask::Edit(paths, change) => each(ix, paths, out, |ix, path| edit::apply(ix, path, &change)),
         Ask::Undo(paths) => each(ix, paths, out, edit::undo),
         Ask::Sift(stop) => {

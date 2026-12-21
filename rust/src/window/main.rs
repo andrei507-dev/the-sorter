@@ -18,7 +18,7 @@ mod worker;
 use fb2sorter::adult;
 use fb2sorter::lang::{self, english, t};
 use fb2sorter::tr;
-use eframe::egui::{self, Align, Panel};
+use eframe::egui::{self, Align, Panel, RichText};
 use fb2sorter::index::{Entry, Filter};
 use colors::Colors;
 use help::Help;
@@ -80,6 +80,7 @@ impl Window {
         let look = set.get("look").and_then(look::by_key).unwrap_or(Look::Dark);
         look.apply(ctx, &set);
         adult::set_hidden(set.get("hide_adult") == Some("1"));
+        fb2sorter::marks::set_second(set.get("backup_dir").map(PathBuf::from));
         let (ask, answers) = worker::start(ctx.clone());
         let mut search = Search::new();
         search.side_open = set.get("side_panel") != Some("0");
@@ -235,6 +236,7 @@ impl Window {
                     }
                     self.send(Ask::Reload);
                 }
+                Answer::Note(note) => self.index_note = Some((note, Instant::now())),
                 Answer::Failed(e) => {
                     self.indexing = None;
                     self.search.list.status = tr!("Ошибка: {e}", "Error: {e}");
@@ -358,6 +360,8 @@ impl Window {
             ui.close();
         }
         ui.separator();
+        self.backup_menu(ui);
+        ui.separator();
         ui.label("Язык / Language");
         for (on, name) in [(false, "Русский"), (true, "English")] {
             if ui.selectable_label(english() == on, name).clicked() && english() != on {
@@ -365,6 +369,42 @@ impl Window {
                 self.set_language(ui.ctx(), on);
                 ui.close();
             }
+        }
+    }
+
+    /// Вторая папка для копий отметок: выбрать или убрать.
+    fn backup_menu(&mut self, ui: &mut egui::Ui) {
+        let now = self.set.get("backup_dir").unwrap_or("").to_string();
+        let hint = t(
+            "Копия «Избранного» и ваших исправлений всегда лежит рядом с библиотекой. Вторая папка, например на другом диске или в сети, спасёт их, если откажет сам диск",
+            "A backup of the Favorites and your edits is always kept next to the library. A second folder, for example on another disk or on the network, saves them if the disk itself fails",
+        );
+        if ui.button(t("Вторая папка для копий…", "Second folder for backups…")).on_hover_text(hint).clicked() {
+            let start = if now.is_empty() { self.opened.clone() } else { PathBuf::from(&now) };
+            let dialog = rfd::FileDialog::new().set_title(t("Папка для копий отметок", "Folder for backups of marks"));
+            let dialog = if start.is_dir() { dialog.set_directory(&start) } else { dialog };
+            if let Some(dir) = dialog.pick_folder() {
+                self.set_backup(dir.to_string_lossy().into_owned());
+            }
+            ui.close();
+        }
+        if !now.is_empty() {
+            ui.horizontal(|ui| {
+                let n = now.chars().count();
+                let short = if n > 40 { format!("…{}", now.chars().skip(n - 40).collect::<String>()) } else { now.clone() };
+                ui.label(RichText::new(short).weak()).on_hover_text(&now);
+                if ui.small_button("✖").on_hover_text(t("Не делать копий во второй папке", "Stop making backups in the second folder")).clicked() {
+                    self.set_backup(String::new());
+                }
+            });
+        }
+    }
+
+    fn set_backup(&mut self, dir: String) {
+        fb2sorter::marks::set_second(Some(PathBuf::from(&dir)));
+        self.set.save(&[("backup_dir", dir)]);
+        if self.opened.is_dir() {
+            self.send(Ask::Backup); // сразу проверить, что туда можно писать
         }
     }
 
