@@ -24,7 +24,7 @@ pub enum Ask {
     Toggle(String),
     Edit(Vec<String>, Change),
     Undo(Vec<String>), // вернуть книгу, какой она была до исправлений
-    Sift(Arc<AtomicBool>),             // посмотреть, что можно забрать из «Прочего»
+    Sift(String, Arc<AtomicBool>),     // посмотреть, что можно переложить из раздела в другие жанры
     Carry(Arc<Plan>, Arc<AtomicBool>), // перенести
     FindAdult(Arc<AtomicBool>),        // найти книги «18+»
     CarryAdult { plan: Plan, keep: Vec<String>, stop: Arc<AtomicBool> }, // keep — эти больше не предлагать
@@ -187,15 +187,15 @@ fn act(ix: &mut Index, ask: Ask, out: &Out) -> Result<()> {
         Ask::Backup => {}
         Ask::Edit(paths, change) => each(ix, paths, out, |ix, path| edit::apply(ix, path, &change)),
         Ask::Undo(paths) => each(ix, paths, out, edit::undo),
-        Ask::Sift(stop) => {
-            match sift::plan(ix, &|done, total| out.send(Answer::Sifting(done, total)), &|| stop.load(Ordering::Relaxed)) {
+        Ask::Sift(section, stop) => {
+            match sift::plan(ix, &[&section], &|done, total| out.send(Answer::Sifting(done, total)), &|| stop.load(Ordering::Relaxed)) {
                 Ok(Some(plan)) => out.send(Answer::Planned(plan)),
                 Ok(None) => {} // окошко уже закрыли
                 Err(e) => out.send(Answer::SiftFailed(e.to_string())),
             }
         }
         Ask::Carry(plan, stop) => {
-            let list = sift::free_list(ix.library());
+            let list = sift::free_list(ix.library(), &plan);
             carry(ix, &plan, &list, &stop, out);
         }
         Ask::FindAdult(stop) => {

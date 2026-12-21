@@ -112,8 +112,12 @@ impl Search {
                 (self.filter.section, self.filter.letter, self.filter.series) = (None, None, None);
                 changed = true;
             }
-            if self.filter.section.as_deref() == Some(OTHER_GENRE) {
-                let hint = t("Найти книги, которым место в других разделах. Сначала покажу, сколько их и куда", "Find the books that belong in other sections. First you see how many and where to");
+            if self.filter.section.as_deref().is_some_and(fb2sorter::sift::can_sift) {
+                let hint = if self.filter.section.as_deref() == Some(OTHER_GENRE) {
+                    t("Найти книги, которым место в других разделах. Сначала покажу, сколько их и куда", "Find the books that belong in other sections. First you see how many and where to")
+                } else {
+                    t("Переложить книги в жанры поуже по их отметкам, например из «Фантастики» в «Фэнтези». Сначала покажу, сколько их и куда", "Move books into narrower genres by their marks, for example from Science fiction to Fantasy. First you see how many and where to")
+                };
                 self.sift |= ui.button(t("Разобрать…", "Sort out…")).on_hover_text(hint).clicked();
             }
             if self.filter.section.is_none() || self.shown.section != self.filter.section {

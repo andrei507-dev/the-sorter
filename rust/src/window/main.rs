@@ -514,7 +514,7 @@ impl Window {
             self.send(Ask::Find(self.search.filter.clone()));
         }
         if std::mem::take(&mut self.search.sift) {
-            let (dialog, ask) = sift::Sift::new();
+            let (dialog, ask) = sift::Sift::new(self.search.filter.section.as_deref().unwrap_or(fb2sorter::genres::OTHER_GENRE));
             self.sift = Some(dialog);
             self.send(ask);
         }

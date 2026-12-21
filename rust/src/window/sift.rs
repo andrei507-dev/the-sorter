@@ -1,4 +1,4 @@
-//! Окошки «Разобрать „Прочее“» и «Собрать 18+»: сначала показывают, какие книги переедут, потом переносят.
+//! Окошки «Разобрать» (раздел) и «Собрать 18+»: сначала показывают, какие книги переедут, потом переносят.
 
 use crate::look::Look;
 use crate::sort_tab::eta;
@@ -94,7 +94,8 @@ impl Pick {
 }
 
 pub struct Sift {
-    adult: bool, // собираем «18+», а не разбираем «Прочее»
+    adult: bool, // собираем «18+», а не разбираем раздел
+    section: String,
     started: Instant,
     step: Step,
     progress: (usize, usize),
@@ -110,15 +111,16 @@ pub enum Act {
 }
 
 impl Sift {
-    /// Окошко и вопрос потоку: посмотреть книги «Прочего».
-    pub fn new() -> (Self, Ask) {
+    /// Окошко и вопрос потоку: посмотреть книги раздела.
+    pub fn new(section: &str) -> (Self, Ask) {
         let stop = Arc::new(AtomicBool::new(false));
-        (Sift { adult: false, started: Instant::now(), step: Step::Looking, progress: (0, 0), stop: stop.clone() }, Ask::Sift(stop))
+        let s = Sift { adult: false, section: section.to_string(), started: Instant::now(), step: Step::Looking, progress: (0, 0), stop: stop.clone() };
+        (s, Ask::Sift(section.to_string(), stop))
     }
 
     /// То же для «18+»: просмотреть всю библиотеку.
     pub fn new_adult() -> (Self, Ask) {
-        let (s, _) = Self::new();
+        let (s, _) = Self::new("");
         let ask = Ask::FindAdult(s.stop.clone());
         (Sift { adult: true, ..s }, ask)
     }
@@ -193,7 +195,8 @@ impl Sift {
         let shown_at = egui::Modal::new(egui::Id::unique(("sift", part))).show(ctx, |ui| {
             let wide = matches!(self.step, Step::Pick(_));
             ui.set_width(if wide { (ctx.content_rect().width() - 80.0).clamp(500.0, 1000.0) } else { 500.0 });
-            ui.heading(if self.adult { t("Собрать 18+", "Collect 18+") } else { t("Разобрать «Прочее»", "Sort out “Other”") });
+            let title = if self.adult { t("Собрать 18+", "Collect 18+").to_string() } else { tr!("Разобрать «{}»", "Sort out “{}”", shown(&self.section)) };
+            ui.heading(title);
             ui.add_space(8.0);
             let note = |ui: &mut egui::Ui, s: &str| ui.add(Label::new(RichText::new(s).weak()).wrap());
             match &mut self.step {
@@ -247,7 +250,12 @@ impl Sift {
                         });
                     });
                     ui.add_space(6.0);
-                    note(ui, &tr!("Останутся в «Прочем»: {}. Их жанр ничего не говорит о книге.", "Staying in “Other”: {}. Their genre says nothing about the book.", plan.left));
+                    let left = if self.section == fb2sorter::genres::OTHER_GENRE {
+                        tr!("Останутся в «Прочем»: {}. Их жанр ничего не говорит о книге.", "Staying in “Other”: {}. Their genre says nothing about the book.", plan.left)
+                    } else {
+                        tr!("Останутся в разделе «{}»: {}. У них нет отметки узкого жанра, или жанр вы выбрали сами.", "Staying in “{}”: {}. They have no narrower genre mark, or you chose their genre yourself.", shown(&self.section), plan.left)
+                    };
+                    note(ui, &left);
                     note(ui, t("Сами файлы не изменятся, только папка. «Избранное» останется. Список, что куда переехало, сохранится в папке библиотеки.", "The files themselves do not change, only the folder. Favorites are kept. A list of what went where is saved in the library folder."));
                     if let Some(b) = blocked {
                         ui.add_space(4.0);

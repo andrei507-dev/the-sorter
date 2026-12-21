@@ -141,9 +141,9 @@ mod tests {
         let g = |s: &str| group(&s.split('|').map(String::from).collect::<Vec<_>>());
         for (codes, section) in [
             ("russian_contemporary", "Проза"),
-            ("russian_contemporary|popadanec", "Фантастика"),
-            ("novel|action|popadantsy-vo-vremeni", "Фантастика"),
-            ("ЛитРПГ", "Фантастика"),
+            ("russian_contemporary|popadanec", "Попаданцы и альтернативная история"),
+            ("novel|action|popadantsy-vo-vremeni", "Попаданцы и альтернативная история"),
+            ("ЛитРПГ", "ЛитРПГ"),
             ("sci-fi", "Фантастика"),
             ("любовное фэнтези", "Любовные романы"),
             ("sovremennye-liubovnye-romany", "Любовные романы"),
@@ -159,7 +159,7 @@ mod tests {
             ("other", "Прочее"),
             ("unrecognised|network_literature", "Прочее"),
             // прежние правила сильнее новых: книги из других разделов остаются на месте
-            ("russian_contemporary|sf_space", "Фантастика"),
+            ("russian_contemporary|sf_space", "Космическая фантастика"),
             ("popadantsy|love_contemporary", "Любовные романы"),
         ] {
             assert_eq!(g(codes), section, "{codes}");

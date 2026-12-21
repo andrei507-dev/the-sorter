@@ -179,7 +179,7 @@ mod tests {
             title: "Основание".into(),
             year: "1951".into(),
             lang: "ru".into(),
-            genres: vec!["sf_space".into()],
+            genres: vec!["sf".into()],
             ..Default::default()
         };
         let path = |b: &Book| target_path(section_of(Some(b)), Some(b), "1.fb2").to_string_lossy().replace('\\', "/");

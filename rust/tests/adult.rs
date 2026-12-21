@@ -39,7 +39,7 @@ fn collects_hides_and_keeps_collecting() {
     let find = |ix: &Index| adult::search(ix, &|_, _| {}, &|| false).unwrap().books.into_iter().map(|b| b.path).collect::<Vec<_>>();
     assert_eq!(find(&ix).len(), 3);
     ix.keep(&[love("Три")]).unwrap(); // сняли галочку
-    let plan = Plan { moves: find(&ix).into_iter().map(|p| (p, SECTION)).collect(), left: 0 };
+    let plan = Plan { moves: find(&ix).into_iter().map(|p| (p, SECTION)).collect(), left: 0, from: vec![] };
     let list = adult::free_list(&lib).unwrap();
     assert_eq!(sift::carry(&mut ix, &plan, &list, &|_, _| {}, &|| false).unwrap().moved, 2);
     assert!(lib.join(r"18+\Л\Лем\Один.fb2").exists() && lib.join(love("Три")).exists());

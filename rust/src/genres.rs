@@ -90,6 +90,53 @@ const PREFIX: &[(&str, &str)] = &[
     ("visual", "Искусство"),
 ];
 
+/// Большие разделы делятся на жанры поуже. Книга попадает в узкий жанр по первой подходящей отметке.
+/// «*» в начале или конце значит «что угодно»: «*fantasy*» подходит к «love_fantasy» и «fantasy_fight».
+const NARROW: &[(&str, &str, &[&str])] = &[
+    ("Фантастика", "ЛитРПГ", &["*litrpg*", "*realrpg*", "lit_rpg", "литрпг"]),
+    ("Фантастика", "Попаданцы и альтернативная история", &["popadan*", "popadantsy*", "sf_history*", "sf-history*", "alternative_history", "alt_history", "попаданцы"]),
+    ("Фантастика", "Фэнтези", &["*fantasy*", "sf_heroic", "sf_epic", "magician_book", "boyar_anime", "dragon*", "vampire_book", "фэнтези"]),
+    ("Фантастика", "Космическая фантастика", &["sf_space*", "space_opera", "sf_spaceopera"]),
+    ("Фантастика", "Боевая фантастика", &["sf_action*", "sf-action*", "sf_war", "боевая фантастика"]),
+    ("Проза", "Классическая проза", &["prose_rus_classic", "prose_classic", "prose_su_classics", "literature_18", "literature_19", "literature_20", "foreign_classic"]),
+    ("Проза", "Историческая проза", &["prose_history", "historical_prose"]),
+    ("Наука и образование", "Психология и саморазвитие", &["sci_psychology", "psy_*", "foreign_psychology", "religion_self"]),
+    ("Наука и образование", "Философия и мудрость", &["sci_philosophy", "philosophy"]),
+    ("Наука и образование", "Биографии и мемуары", &["nonf_biography", "biography", "memoirs"]),
+    ("Наука и образование", "История", &["sci_history", "history"]),
+    ("Документальная литература", "Биографии и мемуары", &["nonf_biography", "biography", "memoirs"]),
+    ("Документальная литература", "История", &["sci_history", "history"]),
+];
+
+fn fits_pattern(code: &str, p: &str) -> bool {
+    match (p.strip_prefix('*'), p.strip_suffix('*')) {
+        (Some(mid), Some(_)) => code.contains(mid.trim_end_matches('*')),
+        (Some(end), None) => code.ends_with(end),
+        (None, Some(start)) => code.starts_with(start),
+        _ => code == p,
+    }
+}
+
+/// Узкий жанр внутри большого раздела по первой подходящей отметке книги.
+fn narrow(section: &str, codes: &[String]) -> Option<&'static str> {
+    codes.iter().find_map(|c| {
+        let c = c.trim().to_lowercase();
+        NARROW.iter().find(|(wide, n, codes)| *wide == section && (n.to_lowercase() == c || codes.iter().any(|p| fits_pattern(&c, p)))).map(|(_, n, _)| *n)
+    })
+}
+
+/// Узкие жанры большого раздела. Пусто — раздел не делится.
+pub fn narrower(section: &str) -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = NARROW.iter().filter(|(wide, _, _)| *wide == section).map(|(_, n, _)| *n).collect();
+    v.dedup();
+    v
+}
+
+/// Отметка ведёт в узкий жанр этого раздела: при выборе самого раздела её надо убрать.
+pub fn leads_narrower(section: &str, code: &str) -> bool {
+    narrow(section, std::slice::from_ref(&code.to_string())).is_some()
+}
+
 pub const NO_GENRE: &str = "Без жанра";
 pub const OTHER_GENRE: &str = "Прочее";
 
@@ -99,7 +146,8 @@ pub fn group(codes: &[String]) -> &'static str {
         return NO_GENRE;
     }
     // сначала знакомые жанры, и только если их нет — догадка по словам
-    codes.iter().find_map(|c| known(c)).or_else(|| guess::section(codes, known)).unwrap_or(OTHER_GENRE)
+    let wide = codes.iter().find_map(|c| known(c)).or_else(|| guess::section(codes, known)).unwrap_or(OTHER_GENRE);
+    narrow(wide, codes).unwrap_or(wide)
 }
 
 /// Раздел для жанра, который программа знает точно.
@@ -111,7 +159,10 @@ pub fn known(code: &str) -> Option<&'static str> {
     }
     let fits = |p: &str| c.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with('_'));
     let exact = EXACT.iter().find(|(k, _)| *k == c);
-    exact.or_else(|| PREFIX.iter().find(|(p, _)| fits(p))).map(|(_, g)| *g)
+    let found = exact.or_else(|| PREFIX.iter().find(|(p, _)| fits(p))).map(|(_, g)| *g);
+    // название узкого жанра, вписанное в книгу, ведёт в его большой раздел. Прочие отметки узких жанров
+    // здесь не считаются, чтобы книги не уходили из своих разделов: их узнаёт догадка по словам
+    found.or_else(|| NARROW.iter().find(|(_, n, _)| n.to_lowercase() == c).map(|(wide, _, _)| *wide))
 }
 
 /// Какой код вписать в книгу, если для неё выбрали этот раздел.
@@ -139,6 +190,17 @@ const CODES: &[(&str, &str)] = &[
     ("Фантастика", "sf"),
     ("Фанфики", "fanfiction"),
     ("Юмор", "humor"),
+    ("ЛитРПГ", "litrpg"),
+    ("Попаданцы и альтернативная история", "popadanec"),
+    ("Фэнтези", "sf_fantasy"),
+    ("Космическая фантастика", "sf_space"),
+    ("Боевая фантастика", "sf_action"),
+    ("Классическая проза", "prose_classic"),
+    ("Историческая проза", "prose_history"),
+    ("Психология и саморазвитие", "sci_psychology"),
+    ("Философия и мудрость", "sci_philosophy"),
+    ("Биографии и мемуары", "nonf_biography"),
+    ("История", "sci_history"),
 ];
 
 /// Код для записи в книгу. У своего жанра это его название, буквы записаны номерами: так оно не зависит от кодировки книги.
@@ -205,7 +267,7 @@ pub fn all() -> Vec<&'static str> {
 
 /// Готовые жанры по алфавиту, без повторов.
 pub fn ready() -> Vec<&'static str> {
-    let mut v: Vec<_> = EXACT.iter().chain(PREFIX).map(|(_, g)| *g).collect();
+    let mut v: Vec<_> = EXACT.iter().chain(PREFIX).map(|(_, g)| *g).chain(NARROW.iter().map(|(_, n, _)| *n)).collect();
     v.sort();
     v.dedup();
     v
@@ -236,6 +298,17 @@ const ENGLISH: &[(&str, &str)] = &[
     ("Фантастика", "Science fiction and fantasy"),
     ("Фанфики", "Fan fiction"),
     ("Юмор", "Humor"),
+    ("ЛитРПГ", "LitRPG"),
+    ("Попаданцы и альтернативная история", "Isekai and alternate history"),
+    ("Фэнтези", "Fantasy"),
+    ("Космическая фантастика", "Space fiction"),
+    ("Боевая фантастика", "Military science fiction"),
+    ("Классическая проза", "Classic fiction"),
+    ("Историческая проза", "Historical fiction"),
+    ("Психология и саморазвитие", "Psychology and self-help"),
+    ("Философия и мудрость", "Philosophy and wisdom"),
+    ("Биографии и мемуары", "Biographies and memoirs"),
+    ("История", "History"),
     ("Без жанра", "No genre"),
     ("Прочее", "Other"),
     ("Иностранные", "Foreign"),
@@ -256,6 +329,21 @@ mod tests {
         for s in super::ready() {
             assert_eq!(super::group(&[super::code(s).unwrap()]), s);
         }
+    }
+
+    #[test]
+    fn narrow_genres() {
+        let g = |codes: &[&str]| super::group(&codes.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(g(&["sf", "sf_fantasy"]), "Фэнтези");
+        assert_eq!(g(&["sf_action", "popadanec"]), "Боевая фантастика"); // по первой подходящей
+        assert_eq!(g(&["popadanec"]), "Попаданцы и альтернативная история");
+        assert_eq!(g(&["litrpg"]), "ЛитРПГ");
+        assert_eq!(g(&["love_sf", "sf_fantasy"]), "Любовные романы"); // из большого раздела другого рода не уходит
+        assert_eq!(g(&["sf_social"]), "Фантастика");
+        assert_eq!(g(&["prose_contemporary", "prose_history"]), "Историческая проза");
+        assert_eq!(g(&["nonf_publicism", "nonf_biography"]), "Биографии и мемуары");
+        assert_eq!(g(&["Фэнтези"]), "Фэнтези");
+        assert!(super::leads_narrower("Фантастика", "sf_heroic") && !super::leads_narrower("Фантастика", "sf"));
     }
 
     #[test]

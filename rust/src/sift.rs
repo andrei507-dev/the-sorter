@@ -1,4 +1,5 @@
-//! Разбор «Прочего»: книги, чей жанр программа теперь узнаёт, переезжают в свои разделы.
+//! Разбор раздела: книги «Прочего», чей жанр программа теперь узнаёт, переезжают в свои разделы,
+//! а книги больших разделов — в узкие жанры внутри них («Фантастика» → «Фэнтези»).
 //! Сами файлы не меняются, меняется только папка.
 
 use crate::index::{Index, Result};
@@ -12,7 +13,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Default)]
 pub struct Plan {
     pub moves: Vec<(String, &'static str)>, // путь и новый раздел
-    pub left: usize,                        // останутся в «Прочем»
+    pub left: usize,                        // останутся на месте
+    pub from: Vec<String>,                  // какие разделы смотрели
 }
 
 impl Plan {
@@ -38,8 +40,17 @@ pub struct Done {
 }
 
 /// Имя для нового списка: «_Разбор Прочего 1.txt», потом 2, 3…
-pub fn free_list(root: &Path) -> PathBuf {
-    free_name(root, "_Разбор Прочего")
+pub fn free_list(root: &Path, plan: &Plan) -> PathBuf {
+    match plan.from.as_slice() {
+        [one] if one == genres::OTHER_GENRE => free_name(root, "_Разбор Прочего"),
+        [one] => free_name(root, &format!("_Разбор {one}")),
+        _ => free_name(root, "_Разбор жанров"),
+    }
+}
+
+/// Разделы, которые есть смысл разбирать: «Прочее» и большие, у которых есть узкие жанры.
+pub fn can_sift(section: &str) -> bool {
+    section == genres::OTHER_GENRE || !genres::narrower(section).is_empty()
 }
 
 pub(crate) fn free_name(dir: &Path, name: &str) -> PathBuf {
@@ -47,15 +58,24 @@ pub(crate) fn free_name(dir: &Path, name: &str) -> PathBuf {
     names.into_iter().find(|p| !p.exists()).unwrap_or_default()
 }
 
-/// Смотрит книги «Прочего», ничего не меняя. None — остановили.
-pub fn plan(ix: &Index, progress: &dyn Fn(usize, usize), stop: &dyn Fn() -> bool) -> Result<Option<Plan>> {
-    let paths = ix.paths_in(genres::OTHER_GENRE)?;
+/// Смотрит книги разделов, ничего не меняя. None — остановили.
+/// Из «Прочего» книга уходит в любой узнанный раздел, из большого раздела — только в его узкий жанр.
+pub fn plan(ix: &Index, sections: &[&str], progress: &dyn Fn(usize, usize), stop: &dyn Fn() -> bool) -> Result<Option<Plan>> {
+    let mut paths = Vec::new();
+    for s in sections {
+        paths.extend(ix.paths_in(s)?);
+    }
+    // книгу, которой вы сами выбрали жанр, не трогаем
+    let chosen: HashSet<String> = ix.edited()?.into_iter().filter(|(_, e)| e.change.section.is_some()).map(|(p, _)| p).collect();
     let root = ix.library();
     let section = |path: &String| -> Option<&'static str> {
+        let now = path.split('\\').next()?;
         let book = fb2::parse(&sorting::read_head(&root.join(path)).ok()?)?;
-        Some(genres::group(&book.genres)).filter(|s| ![genres::OTHER_GENRE, genres::NO_GENRE].contains(s))
+        let new = genres::group(&book.genres);
+        let fits = if now == genres::OTHER_GENRE { ![genres::OTHER_GENRE, genres::NO_GENRE].contains(&new) } else { genres::narrower(now).contains(&new) };
+        (fits && !chosen.contains(path)).then_some(new)
     };
-    let mut plan = Plan::default();
+    let mut plan = Plan { from: sections.iter().map(|s| s.to_string()).collect(), ..Default::default() };
     for (i, part) in paths.chunks(256).enumerate() {
         if stop() {
             return Ok(None);

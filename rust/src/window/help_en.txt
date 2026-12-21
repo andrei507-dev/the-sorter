@@ -169,6 +169,15 @@ Websites write genres in different ways, and the new version of the program know
 - A list of what moved from where to where is in the library folder: “_Разбор Прочего 1.txt”.
 - You can stop the move and continue later with the same button.
 
+# Narrower genres
+Big sections are divided into narrower genres by the marks already written in the books themselves:
+- Science fiction and fantasy: Fantasy, LitRPG, Isekai and alternate history, Space fiction, Military science fiction. The rest, such as social science fiction or cyberpunk, stays in Science fiction and fantasy.
+- General fiction: Classic fiction and Historical fiction. Contemporary fiction stays in General fiction.
+- Science and education, and Nonfiction: History, Biographies and memoirs, Psychology and self-help, Philosophy and wisdom.
+A book often has several marks. The narrower genre is chosen by the first one that fits: it is usually put first as the main one. A book does not go into a narrower genre of another section: romantic fantasy stays in Romance.
+
+New books go into narrower genres right away when sorting. Books sorted earlier are moved by the “Sort out…” button above the list: pick a big section on the left, such as Science fiction and fantasy. A book whose genre you chose yourself in “Edit…” is left alone. If you choose a big section in “Edit…”, the narrower genre marks are removed from the book and it stays where you said.
+
 # 18+ books
 Erotic books are usually scattered all over the library. You can collect them in a separate “18+” section and hide it.
 - Open “View” and press “Collect 18+…”. The program looks through the whole library, which can take half an hour or more if it is large. You cannot search for books meanwhile, but you can minimize the window.

@@ -234,7 +234,7 @@ fn set_genre(desc: &[u8], tag: &str, codes: &[String], section: &str) -> Option<
     }
     let group = |c: &String| genres::group(std::slice::from_ref(c));
     let old = genres::group(codes);
-    let ready = codes.iter().position(|c| genres::known(c) == Some(section)); // такой жанр у книги уже есть, но не первый
+    let ready = codes.iter().position(|c| group(c) == section); // такой жанр у книги уже есть, но не первый
     let first = match ready {
         Some(i) => desc[places[i].clone()].to_vec(),
         None => format!("<{tag}genre>{}</{tag}genre>", genres::code(section)?).into_bytes(),
@@ -245,7 +245,9 @@ fn set_genre(desc: &[u8], tag: &str, codes: &[String], section: &str) -> Option<
     let mut at = start;
     for (i, place) in places.iter().enumerate() {
         out.extend_from_slice(&desc[at..place.start]);
-        if ready != Some(i) && !(known && group(&codes[i]) == old) {
+        // отметка узкого жанра увела бы книгу из выбранного раздела
+        let narrower = genres::leads_narrower(section, &codes[i]);
+        if ready != Some(i) && !(known && group(&codes[i]) == old) && !narrower {
             out.extend_from_slice(&desc[place.clone()]);
         }
         at = place.end;
@@ -540,7 +542,7 @@ mod tests {
             for (genres, left) in [
                 ("", vec!["prose"]),
                 ("<genre>sf</genre>", vec!["prose"]),
-                ("<genre>sf</genre>\n<genre match=\"50\">prose_classic</genre><genre>humor</genre>", vec!["prose_classic", "humor"]),
+                ("<genre>sf</genre>\n<genre match=\"50\">prose_classic</genre><genre>humor</genre>", vec!["prose", "humor"]), // «Классическая проза» увела бы книгу из выбранной «Прозы»
                 ("<genre>странный</genre>", vec!["prose", "странный"]),
             ] {
                 let raw = book("Лем", "Солярис", genres, date, "<p>а</p>");
