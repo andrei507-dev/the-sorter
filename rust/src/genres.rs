@@ -145,6 +145,13 @@ pub fn group(codes: &[String]) -> &'static str {
     if codes.iter().all(|c| c.trim().is_empty()) {
         return NO_GENRE;
     }
+    // одинокий «antique» вписывают конвертеры, когда жанр не выбран: о книге он ничего не говорит
+    let lone = |c: &String| c.trim().eq_ignore_ascii_case("antique");
+    if codes.iter().all(|c| c.trim().is_empty() || lone(c)) {
+        return OTHER_GENRE;
+    }
+    let kept: Vec<String> = codes.iter().filter(|c| !lone(c)).cloned().collect();
+    let codes = kept.as_slice();
     // сначала знакомые жанры, и только если их нет — догадка по словам
     let wide = codes.iter().find_map(|c| known(c)).or_else(|| guess::section(codes, known)).unwrap_or(OTHER_GENRE);
     narrow(wide, codes).unwrap_or(wide)
@@ -185,7 +192,7 @@ const CODES: &[(&str, &str)] = &[
     ("Религия и эзотерика", "religion"),
     ("Спорт", "sport"),
     ("Справочная литература", "reference"),
-    ("Старинная литература", "antique"),
+    ("Старинная литература", "antique_ant"),
     ("Ужасы и мистика", "sf_horror"),
     ("Фантастика", "sf"),
     ("Фанфики", "fanfiction"),
@@ -343,6 +350,9 @@ mod tests {
         assert_eq!(g(&["prose_contemporary", "prose_history"]), "Историческая проза");
         assert_eq!(g(&["nonf_publicism", "nonf_biography"]), "Биографии и мемуары");
         assert_eq!(g(&["Фэнтези"]), "Фэнтези");
+        assert_eq!(g(&["antique"]), "Прочее");
+        assert_eq!(g(&["antique", "sf"]), "Фантастика");
+        assert_eq!(g(&["antique_myths"]), "Старинная литература");
         assert!(super::leads_narrower("Фантастика", "sf_heroic") && !super::leads_narrower("Фантастика", "sf"));
     }
 

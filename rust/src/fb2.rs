@@ -25,6 +25,7 @@ pub struct Book {
     pub pub_year: String,
     pub translators: Vec<String>,
     pub has_cover: bool,
+    pub russian_text: bool, // сам текст книги русский, что бы ни было записано в <lang>
 }
 
 /// Готовит образец для поиска. Образцы записаны в коде, ошибки в них ловят тесты.
@@ -266,12 +267,54 @@ pub fn parse(raw: &[u8]) -> Option<Book> {
         pub_year,
         translators,
         has_cover: COVER.is_match(info),
+        russian_text: russian_text(&text),
     })
+}
+
+/// Русский ли текст книги. Язык в описании бывает записан неверно: «en» у русского перевода.
+/// Украинский и белорусский тоже кириллица, их отличают буквы і, ї, є, ґ, ў и редкие ы, э, ъ.
+fn russian_text(text: &str) -> bool {
+    let Some(at) = text.find("<body") else { return false };
+    let (mut letters, mut cyr, mut ours, mut theirs) = (0usize, 0usize, 0usize, 0usize);
+    let mut tag = false;
+    for ch in text[at..].chars() {
+        match ch {
+            '<' => tag = true,
+            '>' => tag = false,
+            _ if tag || !ch.is_alphabetic() => {}
+            _ => {
+                letters += 1;
+                let low = ch.to_lowercase().next().unwrap_or(ch);
+                if ('а'..='я').contains(&low) || low == 'ё' {
+                    cyr += 1;
+                }
+                if matches!(low, 'ы' | 'э' | 'ъ') {
+                    ours += 1;
+                }
+                if matches!(low, 'і' | 'ї' | 'є' | 'ґ' | 'ў') {
+                    theirs += 1;
+                }
+                if letters >= 50_000 {
+                    break;
+                }
+            }
+        }
+    }
+    letters >= 300 && cyr * 10 >= letters * 8 && ours * 200 >= letters && theirs * 300 < letters
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn russian_text_despite_lang() {
+        let book = |lang: &str, text: &str| format!("<FictionBook><description><title-info><book-title>Т</book-title><lang>{lang}</lang></title-info></description><body><p>{}</p></body></FictionBook>", text.repeat(40));
+        assert!(parse(book("en", "Съешь же ещё этих мягких французских булок, да выпей чаю. ").as_bytes()).unwrap().russian_text);
+        assert!(!parse(book("uk", "Чуєш їх, доцю, га? Кумедна ж ти, прощайся без ґольфів! ").as_bytes()).unwrap().russian_text);
+        assert!(!parse(book("be", "У рудым вераб'і ў сховішчы пад фатэлем ляжаць нейкія гаючыя зёлкі. ").as_bytes()).unwrap().russian_text);
+        assert!(!parse(book("en", "The quick brown fox jumps over the lazy dog. ").as_bytes()).unwrap().russian_text);
+    }
 
     const BOOK: &str = r#"<?xml version="1.0" encoding="windows-1251"?><FictionBook><description><title-info>
         <genre>sf</genre><genre>prose</genre>

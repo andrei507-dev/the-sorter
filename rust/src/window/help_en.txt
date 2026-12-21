@@ -176,11 +176,19 @@ Big sections are divided into narrower genres by the marks already written in th
 - Science and education, and Nonfiction: History, Biographies and memoirs, Psychology and self-help, Philosophy and wisdom.
 A book often has several marks. The narrower genre is chosen by the first one that fits: it is usually put first as the main one. A book does not go into a narrower genre of another section: romantic fantasy stays in Romance.
 
-New books go into narrower genres right away when sorting. Books sorted earlier are moved by the “Sort out…” button above the list: pick a big section on the left, such as Science fiction and fantasy. A book whose genre you chose yourself in “Edit…” is left alone. If you choose a big section in “Edit…”, the narrower genre marks are removed from the book and it stays where you said.
+New books go into narrower genres right away when sorting. Books sorted earlier are moved by the “Sort out…” button above the list: turn on “View” → “Sorting-out mode” and pick a section on the left, such as Science fiction and fantasy. A book whose genre you chose yourself in “Edit…” is left alone. If you choose a big section in “Edit…”, the narrower genre marks are removed from the book and it stays where you said.
+
+# Sorting-out mode
+The tick “View” → “Sorting-out mode” shows the tools for tidying up: the “Sort out…” button for every genre and the items “Hide 18+” and “Collect 18+…” in the “View” menu. Without the tick the window is simpler, for example when someone else looks at the library. If the “18+” section is hidden, it stays hidden after the tick is removed.
+
+“Sort out…” finds the books in the chosen section that sorting would now put elsewhere, and shows how many there are and where they go. This happens when the program has learned something new. For example:
+- the language in the book description is wrong, “en” for a Russian translation. The program looks at the text itself, and such a book leaves “Foreign”;
+- the only genre of a book is “antique”. Converters write it when no genre was chosen, so such a book goes to “Other” rather than “Old literature”.
+The “18+” section is not sorted out: books get there by their text, not by genre. A book whose genre you chose yourself is left alone.
 
 # 18+ books
 Erotic books are usually scattered all over the library. You can collect them in a separate “18+” section and hide it.
-- Open “View” and press “Collect 18+…”. The program looks through the whole library, which can take half an hour or more if it is large. You cannot search for books meanwhile, but you can minimize the window.
+- Turn on “View” → “Sorting-out mode”, then press “Collect 18+…” in “View”. The program looks through the whole library, which can take half an hour or more if it is large. You cannot search for books meanwhile, but you can minimize the window.
 - It recognizes a book by its genre, and if the genre says nothing, by the text itself. In science, medicine, children's and similar sections it looks at the genre only.
 - Then you see a list, with the doubtful books at the top. Untick the ones that do not belong and press “Move”. The program will not suggest the unticked books again.
 - Mistakes are possible both ways. You can send any book to “18+” or take it out with “Edit…”.

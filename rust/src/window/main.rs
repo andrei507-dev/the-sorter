@@ -83,6 +83,7 @@ impl Window {
         fb2sorter::marks::set_second(set.get("backup_dir").map(PathBuf::from));
         let (ask, answers) = worker::start(ctx.clone());
         let mut search = Search::new();
+        search.sift_mode = set.get("sift_mode") == Some("1");
         search.side_open = set.get("side_panel") != Some("0");
         Window {
             look,
@@ -345,19 +346,25 @@ impl Window {
             }
         }
         ui.separator();
-        let mut hide = adult::hidden();
-        let hint = t("Книг раздела «18+» не будет ни в поиске, ни в списках, ни в избранном. Сами файлы остаются в папке библиотеки", "Books of the “18+” section disappear from the search, the lists and the favorites. The files stay in the library folder");
-        if ui.checkbox(&mut hide, t("Скрыть 18+", "Hide 18+")).on_hover_text(hint).changed() {
-            self.hide_adult(hide);
+        let hint = t("Показать «Разобрать…» у всех жанров и пункты для книг 18+. Без этой галочки окно проще, например чтобы показать библиотеку другим", "Show “Sort out…” for every genre and the items for 18+ books. Without this tick the window is simpler, for example to show the library to others");
+        if ui.checkbox(&mut self.search.sift_mode, t("Режим разбора", "Sorting-out mode")).on_hover_text(hint).changed() {
+            self.set.save(&[("sift_mode", if self.search.sift_mode { "1" } else { "0" }.into())]);
         }
-        let free = !self.sort.running() && self.indexing.is_none() && self.opened.is_dir();
-        let collect = ui.add_enabled(free, egui::Button::new(t("Собрать 18+…", "Collect 18+…")));
-        let hint = t("Найти такие книги во всей библиотеке. Сначала покажу список", "Find such books in the whole library. You see the list first");
-        if collect.on_hover_text(hint).on_disabled_hover_text(t("Подождите, пока закончится сортировка или обновление индекса", "Wait until the sorting or the index update finishes")).clicked() {
-            let (dialog, ask) = sift::Sift::new_adult();
-            self.sift = Some(dialog);
-            self.send(ask);
-            ui.close();
+        if self.search.sift_mode {
+            let mut hide = adult::hidden();
+            let hint = t("Книг раздела «18+» не будет ни в поиске, ни в списках, ни в избранном. Сами файлы остаются в папке библиотеки", "Books of the “18+” section disappear from the search, the lists and the favorites. The files stay in the library folder");
+            if ui.checkbox(&mut hide, t("Скрыть 18+", "Hide 18+")).on_hover_text(hint).changed() {
+                self.hide_adult(hide);
+            }
+            let free = !self.sort.running() && self.indexing.is_none() && self.opened.is_dir();
+            let collect = ui.add_enabled(free, egui::Button::new(t("Собрать 18+…", "Collect 18+…")));
+            let hint = t("Найти такие книги во всей библиотеке. Сначала покажу список", "Find such books in the whole library. You see the list first");
+            if collect.on_hover_text(hint).on_disabled_hover_text(t("Подождите, пока закончится сортировка или обновление индекса", "Wait until the sorting or the index update finishes")).clicked() {
+                let (dialog, ask) = sift::Sift::new_adult();
+                self.sift = Some(dialog);
+                self.send(ask);
+                ui.close();
+            }
         }
         ui.separator();
         self.backup_menu(ui);

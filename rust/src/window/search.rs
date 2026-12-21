@@ -28,6 +28,7 @@ pub struct Search {
     pub focus: bool, // поставить курсор в строку поиска
     pub answered: bool,
     pub sift: bool, // нажали «Разобрать…»
+    pub sift_mode: bool, // «Вид» → «Режим разбора»: показывать «Разобрать…»
 }
 
 impl Search {
@@ -46,6 +47,7 @@ impl Search {
             focus: true,
             answered: false,
             sift: false,
+            sift_mode: false,
         }
     }
 
@@ -112,11 +114,11 @@ impl Search {
                 (self.filter.section, self.filter.letter, self.filter.series) = (None, None, None);
                 changed = true;
             }
-            if self.filter.section.as_deref().is_some_and(fb2sorter::sift::can_sift) {
+            if self.sift_mode && self.filter.section.as_deref().is_some_and(fb2sorter::sift::can_sift) {
                 let hint = if self.filter.section.as_deref() == Some(OTHER_GENRE) {
                     t("Найти книги, которым место в других разделах. Сначала покажу, сколько их и куда", "Find the books that belong in other sections. First you see how many and where to")
                 } else {
-                    t("Переложить книги в жанры поуже по их отметкам, например из «Фантастики» в «Фэнтези». Сначала покажу, сколько их и куда", "Move books into narrower genres by their marks, for example from Science fiction to Fantasy. First you see how many and where to")
+                    t("Найти книги, которые лежат не там, где их положила бы сортировка сейчас: например, из «Фантастики» в «Фэнтези». Сначала покажу, сколько их и куда", "Find the books that are not where sorting would put them now, for example from Science fiction to Fantasy. First you see how many and where to")
                 };
                 self.sift |= ui.button(t("Разобрать…", "Sort out…")).on_hover_text(hint).clicked();
             }

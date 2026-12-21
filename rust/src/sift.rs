@@ -43,14 +43,15 @@ pub struct Done {
 pub fn free_list(root: &Path, plan: &Plan) -> PathBuf {
     match plan.from.as_slice() {
         [one] if one == genres::OTHER_GENRE => free_name(root, "_Разбор Прочего"),
+        [one] if one == names::FOREIGN => free_name(root, "_Разбор Иностранных"),
         [one] => free_name(root, &format!("_Разбор {one}")),
         _ => free_name(root, "_Разбор жанров"),
     }
 }
 
-/// Разделы, которые есть смысл разбирать: «Прочее» и большие, у которых есть узкие жанры.
+/// Разделы, которые можно разбирать: все, кроме «18+» и книг без описания.
 pub fn can_sift(section: &str) -> bool {
-    section == genres::OTHER_GENRE || !genres::narrower(section).is_empty()
+    section != crate::adult::SECTION && section != names::NO_DESCRIPTION
 }
 
 pub(crate) fn free_name(dir: &Path, name: &str) -> PathBuf {
@@ -59,7 +60,8 @@ pub(crate) fn free_name(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Смотрит книги разделов, ничего не меняя. None — остановили.
-/// Из «Прочего» книга уходит в любой узнанный раздел, из большого раздела — только в его узкий жанр.
+/// Книга переезжает туда, куда её положила бы сортировка по нынешним правилам. Из «Прочего» не уходит в «Без жанра»,
+/// раздел «18+» не разбирается: туда книги попадают по тексту, а не по жанру.
 pub fn plan(ix: &Index, sections: &[&str], progress: &dyn Fn(usize, usize), stop: &dyn Fn() -> bool) -> Result<Option<Plan>> {
     let mut paths = Vec::new();
     for s in sections {
@@ -71,8 +73,12 @@ pub fn plan(ix: &Index, sections: &[&str], progress: &dyn Fn(usize, usize), stop
     let section = |path: &String| -> Option<&'static str> {
         let now = path.split('\\').next()?;
         let book = fb2::parse(&sorting::read_head(&root.join(path)).ok()?)?;
-        let new = genres::group(&book.genres);
-        let fits = if now == genres::OTHER_GENRE { ![genres::OTHER_GENRE, genres::NO_GENRE].contains(&new) } else { genres::narrower(now).contains(&new) };
+        let new = names::section_of(Some(&book));
+        // в «Прочее» и «Без жанра» книга уходит, только если её жанр — одинокий «antique»: в остальных случаях
+        // прежнее место, выбранное старой версией программы, говорит о книге больше, чем пустой жанр
+        let lone = !book.genres.is_empty() && book.genres.iter().all(|c| c.trim().is_empty() || c.trim().eq_ignore_ascii_case("antique"));
+        let empty = [genres::OTHER_GENRE, genres::NO_GENRE].contains(&new);
+        let fits = new != now && (!empty || (lone && now != genres::OTHER_GENRE));
         (fits && !chosen.contains(path)).then_some(new)
     };
     let mut plan = Plan { from: sections.iter().map(|s| s.to_string()).collect(), ..Default::default() };

@@ -253,7 +253,7 @@ impl Sift {
                     let left = if self.section == fb2sorter::genres::OTHER_GENRE {
                         tr!("Останутся в «Прочем»: {}. Их жанр ничего не говорит о книге.", "Staying in “Other”: {}. Their genre says nothing about the book.", plan.left)
                     } else {
-                        tr!("Останутся в разделе «{}»: {}. У них нет отметки узкого жанра, или жанр вы выбрали сами.", "Staying in “{}”: {}. They have no narrower genre mark, or you chose their genre yourself.", shown(&self.section), plan.left)
+                        tr!("Останутся в разделе «{}»: {}. Им здесь и место, или жанр вы выбрали сами.", "Staying in “{}”: {}. They belong here, or you chose their genre yourself.", shown(&self.section), plan.left)
                     };
                     note(ui, &left);
                     note(ui, t("Сами файлы не изменятся, только папка. «Избранное» останется. Список, что куда переехало, сохранится в папке библиотеки.", "The files themselves do not change, only the folder. Favorites are kept. A list of what went where is saved in the library folder."));

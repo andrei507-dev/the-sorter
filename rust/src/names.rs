@@ -50,6 +50,9 @@ pub fn stem(path: &str) -> &str {
 }
 
 pub fn is_russian(b: &Book) -> bool {
+    if b.russian_text {
+        return true; // язык в описании записан неверно, а текст русский
+    }
     if !b.lang.is_empty() {
         return b.lang.starts_with("ru");
     }
