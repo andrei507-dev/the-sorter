@@ -4,7 +4,6 @@ use fb2sorter::genres::{self, shown};
 use fb2sorter::lang::{english, t};
 use fb2sorter::tr;
 use crate::look::Look;
-use crate::search::text_field;
 use crate::settings::{self, Settings};
 use crate::{gb, open_path};
 use eframe::egui::{self, Align, Label, RichText, ScrollArea};
@@ -161,7 +160,7 @@ impl SortTab {
                     let d = dialog_at(&self.source).set_title(t("Архив или книга", "Archive or book"));
                     picked = d.add_filter(t("Книги и архивы", "Books and archives"), &["zip", "fb2"]).add_filter(t("Все файлы", "All files"), &["*"]).pick_file();
                 }
-                text_field(ui, &mut self.source, free);
+                crate::field::wide(ui, &mut self.source, "source", "", free);
             });
             if let Some(p) = picked.take() {
                 self.source = p.display().to_string();
@@ -174,7 +173,7 @@ impl SortTab {
                     let title = t("Папка библиотеки (можно создать новую)", "Library folder (you can create a new one)");
                     picked = dialog_at(&self.library).set_title(title).pick_folder();
                 }
-                text_field(ui, &mut self.library, free);
+                crate::field::wide(ui, &mut self.library, "library", "", free);
             });
             if let Some(p) = picked {
                 self.library = p.display().to_string();

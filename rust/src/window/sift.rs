@@ -3,7 +3,7 @@
 use crate::look::Look;
 use crate::sort_tab::eta;
 use crate::worker::Ask;
-use eframe::egui::{self, Align, Label, RichText, ScrollArea, TextEdit};
+use eframe::egui::{self, Align, Label, RichText, ScrollArea};
 use fb2sorter::adult::{self, Found, Sign};
 use fb2sorter::genres::shown;
 use fb2sorter::lang::t;
@@ -65,7 +65,7 @@ impl Pick {
                 self.shown.iter().for_each(|i| self.on[*i] = false);
             }
             let hint = t("Найти в списке: автор, название или жанр", "Find in the list: author, title or genre");
-            if ui.add(TextEdit::singleline(&mut self.query).hint_text(hint).desired_width(f32::INFINITY)).changed() {
+            if crate::field::wide(ui, &mut self.query, "pick", hint, true).1 {
                 self.filter();
             }
         });

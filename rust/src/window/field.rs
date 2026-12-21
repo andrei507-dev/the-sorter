@@ -1,4 +1,4 @@
-//! Поле для текста с меню правой кнопки: вырезать, копировать, вставить, выделить всё.
+//! Поле для текста с меню правой кнопки: вырезать, копировать, вставить, выделить всё, а в строках поиска ещё «Очистить».
 
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{Button, Id, PointerButton, Response, TextEdit, Ui, ViewportCommand};
@@ -6,15 +6,20 @@ use fb2sorter::lang::t;
 
 /// Одна строка. hint — подсказка в пустом поле.
 pub fn line(ui: &mut Ui, text: &mut String, key: &str, hint: &str, width: f32, limit: usize) -> Response {
-    show(ui, key, text, |s| TextEdit::singleline(s).hint_text(hint).char_limit(limit).desired_width(width))
+    show(ui, key, text, false, |s| TextEdit::singleline(s).hint_text(hint).char_limit(limit).desired_width(width)).0
+}
+
+/// Строка на всю ширину с пунктом «Очистить». on — можно ли сейчас её менять. Второй ответ — текст изменился.
+pub fn wide(ui: &mut Ui, text: &mut String, key: &str, hint: &str, on: bool) -> (Response, bool) {
+    ui.add_enabled_ui(on, |ui| show(ui, key, text, true, |s| TextEdit::singleline(s).hint_text(hint).desired_width(f32::INFINITY))).inner
 }
 
 /// Несколько строк.
 pub fn area(ui: &mut Ui, text: &mut String, key: &str, width: f32, rows: usize, limit: usize) -> Response {
-    show(ui, key, text, |s| TextEdit::multiline(s).char_limit(limit).desired_width(width).desired_rows(rows))
+    show(ui, key, text, false, |s| TextEdit::multiline(s).char_limit(limit).desired_width(width).desired_rows(rows)).0
 }
 
-fn show(ui: &mut Ui, key: &str, text: &mut String, make: impl FnOnce(&mut String) -> TextEdit<'_>) -> Response {
+fn show(ui: &mut Ui, key: &str, text: &mut String, clear: bool, make: impl FnOnce(&mut String) -> TextEdit<'_>) -> (Response, bool) {
     let id = Id::unique(("field", key));
     let before = TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range());
     let mut out = make(text).id(id).show(ui);
@@ -31,6 +36,7 @@ fn show(ui: &mut Ui, key: &str, text: &mut String, make: impl FnOnce(&mut String
         out.state.clone().store(ui.ctx(), id);
     }
     let response = out.response.response;
+    let mut changed = response.changed();
     response.context_menu(|ui| {
         let range = out.state.cursor.char_range();
         let marked = range.filter(|r| !r.is_empty());
@@ -41,6 +47,7 @@ fn show(ui: &mut Ui, key: &str, text: &mut String, make: impl FnOnce(&mut String
                 let [from, to] = r.sorted_cursors().map(|c| c.index.0); // в знаках, не в байтах
                 *text = text.chars().take(from).chain(text.chars().skip(to)).collect();
                 select = Some(CCursorRange::one(CCursor::new(from)));
+                changed = true;
             }
         }
         // без выделения копируется всё поле
@@ -56,6 +63,11 @@ fn show(ui: &mut Ui, key: &str, text: &mut String, make: impl FnOnce(&mut String
         if ui.add_enabled(!text.is_empty(), Button::new(t("Выделить всё", "Select all"))).clicked() {
             select = Some(CCursorRange::select_all_str(text));
         }
+        if clear && ui.add_enabled(!text.is_empty(), Button::new(t("Очистить", "Clear"))).clicked() {
+            text.clear();
+            changed = true;
+            select = Some(CCursorRange::one(CCursor::new(0)));
+        }
         if select.is_some() {
             out.state.cursor.set_char_range(select);
             out.state.clone().store(ui.ctx(), id);
@@ -63,7 +75,7 @@ fn show(ui: &mut Ui, key: &str, text: &mut String, make: impl FnOnce(&mut String
             ui.close();
         }
     });
-    response
+    (response, changed)
 }
 
 #[cfg(test)]

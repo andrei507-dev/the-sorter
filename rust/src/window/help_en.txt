@@ -121,7 +121,7 @@ The totals show how many books were skipped. A dry run report shows which ones a
 === Search
 Start typing an author, title or series, and the list appears by itself. You can type several words, and just their beginnings: “азим осн” finds “Основание” by Азимов. Capital and small letters, and Е and Ё, are treated as the same.
 
-To paste text, press Ctrl+V or right-click the field and choose “Paste”. “Copy all” and “Clear” are there too.
+To paste text, press Ctrl+V or right-click the field and choose “Paste”. “Cut”, “Copy”, “Select all” and “Clear” are there too. If nothing is selected, “Copy” becomes “Copy all”.
 
 Up to 20,000 books are shown at a time. If more are found, make the query more precise. When you open a library, the line below the list shows how many books it has and how much space they take.
 

@@ -5,7 +5,7 @@ use fb2sorter::lang::{english, t};
 use fb2sorter::tr;
 use crate::list::BookList;
 use crate::look::Look;
-use eframe::egui::{self, Align, Color32, ComboBox, Panel, RichText, ScrollArea, TextEdit, TextStyle};
+use eframe::egui::{self, Align, Color32, ComboBox, Panel, RichText, ScrollArea, TextStyle};
 use fb2sorter::index::{Entry, Filter};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -88,7 +88,7 @@ impl Search {
                 if ui.button(tr!("Панель {arrow}", "Panel {arrow}")).clicked() {
                     self.side_open = !self.side_open;
                 }
-                let (edit, new) = text_field(ui, &mut self.filter.query, true);
+                let (edit, new) = crate::field::wide(ui, &mut self.filter.query, "query", "", true);
                 changed = new;
                 if std::mem::take(&mut self.focus) {
                     edit.request_focus(); // сразу можно печатать
@@ -153,8 +153,7 @@ impl Search {
             }
         });
         if self.side == Side::Series {
-            let hint = TextEdit::singleline(&mut self.series_query).hint_text(t("Найти серию…", "Find a series…")).desired_width(f32::INFINITY);
-            if ui.add(hint).changed() {
+            if crate::field::wide(ui, &mut self.series_query, "series", t("Найти серию…", "Find a series…"), true).1 {
                 self.filter_series();
             }
         }
@@ -198,25 +197,3 @@ impl Search {
     }
 }
 
-/// Поле ввода на всю ширину с меню правой кнопки. Второй ответ — текст изменился.
-pub fn text_field(ui: &mut egui::Ui, text: &mut String, on: bool) -> (egui::Response, bool) {
-    let edit = ui.add_enabled(on, TextEdit::singleline(text).desired_width(f32::INFINITY));
-    let mut changed = edit.changed();
-    edit.context_menu(|ui| {
-        if ui.button(t("Вставить", "Paste")).clicked() {
-            edit.request_focus();
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-            ui.close();
-        }
-        if ui.button(t("Скопировать всё", "Copy all")).clicked() {
-            ui.ctx().copy_text(text.clone());
-            ui.close();
-        }
-        if ui.button(t("Очистить", "Clear")).clicked() {
-            text.clear();
-            changed = true;
-            ui.close();
-        }
-    });
-    (edit, changed)
-}

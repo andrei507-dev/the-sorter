@@ -431,6 +431,67 @@ pub fn undo(ix: &mut Index, path: &str) -> Result<String> {
     store(ix, path, &dest, &raw, &new, None)
 }
 
+/// Буквы, которые прочли не в той кодировке: «РђР»РµСЃСЊ» вместо «Алесь».
+fn garbled(s: &str) -> bool {
+    static PAIR: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new("[РСТ][°±²³µ¶·‚ѓ„…†‡€‰‹›ђ‘’“”•–—™љњќћџЎўЈ¤Ґ¦§©Є«¬®Ї´іґ№є»јЅѕїЂЃЉЊЌЋЏ]").unwrap()
+    });
+    PAIR.find_iter(s).count() >= 2
+}
+
+/// Возвращает словам прежние буквы, если это получается без потерь.
+fn ungarble(s: &str) -> String {
+    let one = |w: &str| {
+        let (bytes, _, bad) = encoding_rs::WINDOWS_1251.encode(w);
+        let fixed = (!bad && garbled(w)).then(|| String::from_utf8(bytes.into_owned()).ok()).flatten();
+        fixed.unwrap_or_else(|| w.to_string())
+    };
+    s.split(' ').map(one).collect::<Vec<_>>().join(" ")
+}
+
+/// Книга с испорченным именем: где лежит, куда её переложить и, если испорчено и само описание, правильное название.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Broken {
+    pub path: String,
+    pub dest: String,
+    pub title: Option<String>,
+}
+
+/// Книги, которым прежняя ошибка чтения испортила имя файла или папки. Сам текст у них обычно цел.
+pub fn broken(ix: &Index) -> Result<Vec<Broken>> {
+    let mut out = Vec::new();
+    for (path, _, _, _) in ix.catalog()? {
+        if !garbled(&path) {
+            continue;
+        }
+        let Some(book) = fb2::parse(&sorting::read_head(&ix.library().join(&path))?) else { continue };
+        let title = garbled(&book.title).then(|| ungarble(&book.title)).filter(|t| !garbled(t));
+        let new = Book { title: title.clone().unwrap_or_else(|| book.title.clone()), ..book.clone() };
+        if garbled(&new.title) || new.authors.iter().any(|a| garbled(a)) {
+            continue; // как исправить, неизвестно
+        }
+        let now = Path::new(&path);
+        let here = now.iter().next().unwrap_or_default().to_string_lossy().into_owned();
+        let section = if here == names::CHECK { names::section_of(Some(&new)).to_string() } else { here };
+        let file = names::usual_file(&new, &names::file_name(&path));
+        let dest = free(ix.library(), names::folder(&section, &new).join(file), now, Some(&new));
+        out.push(Broken { path, dest: dest.to_string_lossy().into_owned(), title });
+    }
+    Ok(out)
+}
+
+/// Перекладывает книгу с испорченным именем. Возвращает её новый путь.
+pub fn repair(ix: &mut Index, b: &Broken) -> Result<String> {
+    if let Some(title) = &b.title {
+        // описание тоже испорчено: исправляем как обычно, с возможностью вернуть
+        return apply(ix, &b.path, &Change { title: Some(title.clone()), ..Default::default() });
+    }
+    let raw = std::fs::read(ix.library().join(&b.path))?;
+    let edit = ix.edit(&b.path)?;
+    let dest = free(ix.library(), PathBuf::from(&b.dest), Path::new(&b.path), fb2::parse(&raw).as_ref());
+    store(ix, &b.path, &dest, &raw, &raw, edit.as_ref())
+}
+
 /// Лучший вариант исправленной книги: вписывает в него те же исправления, если их можно повторить.
 pub fn repeat(old: &[u8], better: &[u8], edit: &Edit) -> Option<(Vec<u8>, Edit)> {
     let now = fb2::parse(old)?;
@@ -537,6 +598,42 @@ mod tests {
         ] {
             assert!(patch(&raw, &bad).is_err());
         }
+    }
+
+    #[test]
+    fn finds_and_repairs_broken_names() {
+        assert_eq!(ungarble("Эльфицид: РЎР»СѓР¶Р±Р°"), "Эльфицид: Служба");
+        assert_eq!(ungarble("Р“Р°СћСЂС‹Р»РѕРІС–С‡ РЈР»Р°РґР·С–РјС–СЂ"), "Гаўрыловіч Уладзімір");
+        assert!(!garbled("Ревизор: возвращение в СССР") && !garbled("Ромер Сакс"));
+        let dir = std::env::temp_dir().join(format!("sorter-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lib = dir.join("lib");
+        let put = |path: &str, author: &str, title: &str| {
+            let full = lib.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            let s = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><FictionBook><description><title-info><genre>prose</genre><author><last-name>{author}</last-name></author>\
+                 <book-title>{title}</book-title><lang>be</lang></title-info></description><body><p>Тэкст</p></body></FictionBook>"
+            );
+            std::fs::write(full, s).unwrap();
+        };
+        put(r"Проза\Р\РђР»РµСЃСЊ\РўСЌРєСЃС‚.fb2", "Алесь", "Тэкст");
+        put(r"Проза\Б\Беренцев\Эльфицид_ РЎР»СѓР¶Р±Р°.fb2", "Беренцев", "Эльфицид: РЎР»СѓР¶Р±Р°");
+        put(r"Проза\Р\Ромер\Спящий.fb2", "Ромер", "Спящий");
+        let mut ix = Index::open(&lib).unwrap();
+        ix.update(&|_, _| {}, &|| false).unwrap();
+        ix.toggle_fav(r"Проза\Р\РђР»РµСЃСЊ\РўСЌРєСЃС‚.fb2").unwrap();
+        let found = broken(&ix).unwrap();
+        assert_eq!(found.len(), 2);
+        let done: Vec<String> = found.iter().map(|b| repair(&mut ix, b).unwrap()).collect();
+        assert_eq!(done, [r"Проза\А\Алесь\Тэкст.fb2", r"Проза\Б\Беренцев\Эльфицид_ Служба.fb2"]);
+        assert_eq!(ix.favorites().unwrap()[0].path, done[0]);
+        assert_eq!(ix.favorites().unwrap()[0].author, "Алесь");
+        assert!(!lib.join("Проза\\Р\\РђР»РµСЃСЊ").exists() && lib.join(r"Проза\Р\Ромер\Спящий.fb2").exists());
+        assert!(broken(&ix).unwrap().is_empty());
+        assert_eq!(undo(&mut ix, &done[1]).unwrap(), r"Проза\Б\Беренцев\Эльфицид_ РЎР»СѓР¶Р±Р°.fb2");
+        drop(ix);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

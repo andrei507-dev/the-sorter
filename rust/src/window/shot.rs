@@ -80,7 +80,7 @@ impl Window {
 
     /// Щелчок правой кнопкой для снимка с открытым меню.
     pub fn shot_click(&self, input: &mut egui::RawInput) {
-        let Some(n) = self.shot.as_ref().map(|s| s.frames).filter(|_| self.edit.is_some()) else { return };
+        let Some(n) = self.shot.as_ref().map(|s| s.frames) else { return };
         let args: Vec<String> = std::env::args().collect();
         let Some((x, y)) = args.iter().position(|a| a == "--right").and_then(|i| args.get(i + 1)?.split_once(',')) else { return };
         let pos = egui::pos2(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
