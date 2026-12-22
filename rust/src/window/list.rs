@@ -16,6 +16,7 @@ pub enum Action {
     ShowInFolder,
     ToggleFav,
     Edit,
+    Web, // найти книгу в интернете
 }
 
 const COLUMNS: [(&str, &str, f32); 7] = [
@@ -248,6 +249,8 @@ impl BookList {
                         ui.separator();
                         item(ui, fav_name(fav), Action::ToggleFav);
                         item(ui, edit_name(), Action::Edit);
+                        ui.separator();
+                        item(ui, t("Найти в интернете", "Search the web"), Action::Web);
                     });
                 });
             });

@@ -13,6 +13,7 @@ mod sift;
 mod settings;
 mod shot;
 mod sort_tab;
+mod web;
 mod worker;
 
 use fb2sorter::adult;
@@ -84,6 +85,7 @@ impl Window {
         let (ask, answers) = worker::start(ctx.clone());
         let mut search = Search::new();
         search.sift_mode = set.get("sift_mode") == Some("1");
+        web::choose(set.get("search_engine").unwrap_or("yandex"));
         search.side_open = set.get("side_panel") != Some("0");
         Window {
             look,
@@ -254,6 +256,7 @@ impl Window {
             Action::Open => open_path(&path),
             Action::ShowInFolder => explorer(format!("/select,\"{}\"", settings::plain(&path))),
             Action::ToggleFav => self.send(Ask::Toggle(book.path)),
+            Action::Web => web::search(&book.author, &book.title),
             Action::Edit => {
                 let list = if self.tab == Tab::Favorites { &self.fav_list } else { &self.search.list };
                 self.edit = Some(edit::EditBook::new(&list.chosen(), &self.edited, &self.opened));
@@ -375,6 +378,15 @@ impl Window {
                 self.set.save(&[("language", if on { "en" } else { "ru" }.into())]);
                 self.set_language(ui.ctx(), on);
                 ui.close();
+            }
+        }
+        ui.separator();
+        ui.label(t("Поиск в интернете", "Web search")).on_hover_text(t("Где искать книгу по «Найти в интернете» в меню правой кнопки и в «Исправить…»", "Where “Search the web” in the right-click menu and in “Edit…” looks for the book"));
+        for (name, key, _) in web::ENGINES {
+            let name = if *key == "yandex" { t("Яндекс", "Yandex") } else { name };
+            if ui.selectable_label(web::chosen() == *key, name).clicked() {
+                web::choose(key);
+                self.set.save(&[("search_engine", key.to_string())]);
             }
         }
     }

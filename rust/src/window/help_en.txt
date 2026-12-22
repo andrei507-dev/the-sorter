@@ -141,7 +141,7 @@ The lists on the Search and Favorites tabs work the same way.
 - “Show in folder” opens Explorer at this file.
 - Click a column header to sort the list, and click again to reverse the order.
 - “Edit…” opens a dialog where you can change the author, title, series, year, genre and annotation of the book.
-- The right mouse button opens a menu with the same actions.
+- The right mouse button opens a menu with the same actions. At the bottom of that menu there is “Search the web”: your browser opens with the author and title of the book in the search. The same button is in the “Edit…” window, so you can copy what you need from the browser and paste it into the fields.
 - The up and down arrows, PageUp and PageDown move through the list.
 
 The number of pages is approximate, so it is marked with ~.
@@ -230,6 +230,10 @@ The “View” button is on the right, in the row with the tabs.
 
 # Language
 The program starts in English the first time. At the bottom of the same menu you choose the language: Русский or English. It changes at once, together with this help. The names of folders and files in the library stay Russian, and book titles stay in the language of the books.
+
+
+# Web search
+At the very bottom of the “View” menu you choose where “Search the web” looks for the book: Yandex, Google, Bing or DuckDuckGo. The program cannot know which search engine is chosen in the browser itself. The search opens in the browser chosen in Windows, and only the author and title are sent to the search site.
 
 # Font size
 In the dark and light styles the font comes from Windows. If you increase the text size in Windows settings (Accessibility, “Text size”), the program picks it up at the next start. “Larger font”, “Smaller font” and “Default size” change the size in this program only.

@@ -167,8 +167,8 @@ impl EditBook {
                 None if no_series => t("Чтобы указать номер, впишите и название серии.", "To set the number, type the series name too."),
                 None if bad_year => t("Год нужно записать четырьмя цифрами.", "The year must be four digits."),
                 None => t(
-                    "Исправления впишутся в книгу в библиотеке, а файл при необходимости сменит имя и папку. Исходники не меняются.",
-                    "The changes are written into the book in the library, and the file gets a new name and folder if needed. The originals are not changed.",
+                    "Исправления впишутся в книгу в библиотеке, а файл при необходимости сменит имя и папку.",
+                    "The changes are written into the book in the library, and the file gets a new name and folder if needed.",
                 ),
             };
             ui.add(Label::new(RichText::new(note).weak()).wrap());
@@ -184,6 +184,10 @@ impl EditBook {
                     if back.on_hover_text(t("Книга станет такой, какой была до ваших исправлений", "The book becomes what it was before your edits")).clicked() {
                         answer = Some(Ok(Ask::Undo(self.undo.clone())));
                     }
+                }
+                let found = ui.add_enabled(!self.now.title.trim().is_empty(), egui::Button::new(t("Найти в интернете", "Search the web")));
+                if found.on_hover_text(t("Откроется браузер, в поиске будут автор и название. Нужное можно скопировать и вставить сюда", "Your browser opens with the author and title in the search. Copy what you need and paste it here")).clicked() {
+                    crate::web::search(&self.now.author, &self.now.title);
                 }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if ui.add_enabled(!self.busy, egui::Button::new(if self.finished { t("Закрыть", "Close") } else { t("Отмена", "Cancel") })).clicked() {
