@@ -17,21 +17,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Rust для обоих видов Mac
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Rust для Mac на процессорах Apple
+        run: rustup target add aarch64-apple-darwin
 
       - name: Сборка
         working-directory: rust
         run: |
           cargo build --release --bin window --target aarch64-apple-darwin
-          cargo build --release --bin window --target x86_64-apple-darwin
 
       - name: Программа .app
         run: |
           APP="Сортировщик.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          # одна программа сразу для Mac на процессорах Apple и Intel
-          lipo -create rust/target/aarch64-apple-darwin/release/window rust/target/x86_64-apple-darwin/release/window -output "$APP/Contents/MacOS/sorter"
+          # только для Mac на процессорах Apple (M1 и новее)
+          cp rust/target/aarch64-apple-darwin/release/window "$APP/Contents/MacOS/sorter"
           # значок: самая большая картинка из icon.ico
           python3 -c "
           d=open('icon.ico','rb').read(); i=d.rfind(b'\x89PNG'); j=d.find(b'IEND',i)+8
