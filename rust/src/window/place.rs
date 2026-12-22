@@ -53,7 +53,20 @@ fn visible(w: f32, h: f32, x: f32, y: f32, all: Rect) -> bool {
     w >= 300.0 && h >= 200.0 && top.contains(Pos2::new(x, y))
 }
 
+/// На Mac размер экранов не спрашиваем: окно и так не теряется за краем.
+#[cfg(not(windows))]
+fn screens() -> Rect {
+    Rect::from_min_size(Pos2::new(-10_000.0, -10_000.0), Vec2::new(30_000.0, 30_000.0))
+}
+
+/// На Mac текст увеличивают иначе, система сама учитывает это.
+#[cfg(not(windows))]
+pub fn text_scale() -> f32 {
+    1.0
+}
+
 /// Прямоугольник, в который входят все мониторы.
+#[cfg(windows)]
 fn screens() -> Rect {
     #[link(name = "user32")]
     extern "system" {
@@ -65,6 +78,7 @@ fn screens() -> Rect {
 }
 
 /// Во сколько раз увеличен текст в параметрах Windows (Специальные возможности), обычно 1.
+#[cfg(windows)]
 pub fn text_scale() -> f32 {
     #[link(name = "advapi32")]
     extern "system" {
