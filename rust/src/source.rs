@@ -1,12 +1,19 @@
 //! Откуда берём книги: папка с подпапками, архив zip или один файл fb2. Только чтение.
 
 use crate::tr;
-use std::ffi::{c_void, OsString};
+#[cfg(windows)]
+use std::ffi::c_void;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+#[cfg(windows)]
 use std::os::windows::ffi::OsStringExt;
+#[cfg(windows)]
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
+#[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, RawHandle};
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,6 +48,7 @@ fn list_folder(folder: &Path) -> io::Result<Vec<Listed>> {
         .collect()
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetFileInformationByHandleEx(file: RawHandle, class: i32, buf: *mut c_void, size: u32) -> i32;
@@ -48,6 +56,7 @@ unsafe extern "system" {
 
 /// Тот же список, но крупными порциями. Обычный способ Windows начинает с маленькой порции,
 /// и на папках с сотнями файлов Mac отвечает по сети «Неправильная подпись».
+#[cfg(windows)]
 fn list_by_large_parts(folder: &Path) -> io::Result<Vec<Listed>> {
     const FULL_DIR_INFO: i32 = 14; // FileFullDirectoryInfo
     const BACKUP_SEMANTICS: u32 = 0x0200_0000; // без него папку не открыть
@@ -86,7 +95,20 @@ fn list_by_large_parts(folder: &Path) -> io::Result<Vec<Listed>> {
     }
 }
 
+/// На Mac и в Linux обычного способа хватает.
+#[cfg(not(windows))]
+fn list_by_large_parts(folder: &Path) -> io::Result<Vec<Listed>> {
+    list_folder(folder)
+}
+
+/// Приставка \\?\ разрешает пути длиннее 260 знаков. На Mac длинные пути работают и так.
+#[cfg(not(windows))]
+pub fn long_path(p: &Path) -> PathBuf {
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
 /// Приставка \\?\ разрешает пути длиннее 260 знаков.
+#[cfg(windows)]
 pub fn long_path(p: &Path) -> PathBuf {
     let full = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let s = full.to_string_lossy().into_owned();
@@ -109,7 +131,10 @@ struct SharedFile {
 
 impl Read for SharedFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(windows)]
         let n = self.file.seek_read(buf, self.pos)?;
+        #[cfg(unix)]
+        let n = self.file.read_at(buf, self.pos)?;
         self.pos += n as u64;
         Ok(n)
     }

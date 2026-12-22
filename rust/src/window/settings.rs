@@ -15,8 +15,18 @@ fn read_pairs(text: &str) -> Pairs {
     pairs.map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect()
 }
 
+#[cfg(windows)]
 fn own_file() -> PathBuf {
     std::env::current_exe().unwrap_or_default().with_file_name("window.txt")
+}
+
+/// На Mac внутри программы писать нельзя, настройки лежат в папке пользователя.
+#[cfg(not(windows))]
+fn own_file() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let dir = home.join("Library/Application Support/Сортировщик");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("window.txt")
 }
 
 /// Папка с settings.txt и сами настройки Python-версии.

@@ -29,6 +29,7 @@ use search::Search;
 use settings::Settings;
 use sort_tab::SortTab;
 use std::collections::HashSet;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -254,7 +255,7 @@ impl Window {
         let path = self.opened.join(&book.path);
         match action {
             Action::Open => open_path(&path),
-            Action::ShowInFolder => explorer(format!("/select,\"{}\"", settings::plain(&path))),
+            Action::ShowInFolder => show_in_folder(&path),
             Action::ToggleFav => self.send(Ask::Toggle(book.path)),
             Action::Web => web::search(&book.author, &book.title),
             Action::Edit => {
@@ -716,13 +717,31 @@ fn gb(n: i64) -> String {
     tr!("{n:.0} МБ", "{n:.0} MB")
 }
 
+#[cfg(windows)]
 fn explorer(arg: String) {
     let _ = Command::new("explorer").raw_arg(arg).spawn();
 }
 
-/// Открывает книгу, отчёт или папку той программой, которую выбрали в Windows.
+/// Открывает книгу, отчёт или папку той программой, которую выбрали в системе.
+#[cfg(windows)]
 fn open_path(path: &Path) {
     explorer(format!("\"{}\"", settings::plain(path)));
+}
+
+#[cfg(windows)]
+fn show_in_folder(path: &Path) {
+    explorer(format!("/select,\"{}\"", settings::plain(path)));
+}
+
+#[cfg(not(windows))]
+fn open_path(path: &Path) {
+    let _ = Command::new("open").arg(path).spawn();
+}
+
+/// На Mac: окно Finder с выделенным файлом.
+#[cfg(not(windows))]
+fn show_in_folder(path: &Path) {
+    let _ = Command::new("open").arg("-R").arg(path).spawn();
 }
 
 /// Значок окна: самая большая картинка из icon.ico.

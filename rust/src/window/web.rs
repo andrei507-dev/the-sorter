@@ -1,6 +1,7 @@
 //! «Найти в интернете»: открывает браузер, выбранный в Windows, с автором и названием книги в поиске.
 //! Какой поисковик выбран в самом браузере, программа узнать не может, поэтому он выбирается в «Виде».
 
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::sync::RwLock;
 
@@ -46,7 +47,10 @@ pub fn address(author: &str, title: &str) -> String {
 
 pub fn search(author: &str, title: &str) {
     // в адресе нет пробелов и кавычек, поэтому его можно отдать проводнику как есть
+    #[cfg(windows)]
     let _ = std::process::Command::new("explorer").raw_arg(format!("\"{}\"", address(author, title))).spawn();
+    #[cfg(not(windows))]
+    let _ = std::process::Command::new("open").arg(address(author, title)).spawn();
 }
 
 #[cfg(test)]

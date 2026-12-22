@@ -11,11 +11,21 @@ pub fn color(s: Option<&str>, default: &str) -> Color32 {
     s.and_then(|s| Color32::from_hex(s).ok()).unwrap_or_else(|| Color32::from_hex(default).unwrap_or_default())
 }
 
-/// Системный шрифт Windows, Segoe UI; для заголовков он же, но плотнее.
+/// Системные шрифты: на Windows Segoe UI, на Mac Arial. Первый для текста, второй для значков, третий для заголовков.
+#[cfg(windows)]
+const SYSTEM_FONTS: [(&str, &str); 3] = [("segoe", r"C:\Windows\Fonts\segoeui.ttf"), ("symbols", r"C:\Windows\Fonts\seguisym.ttf"), ("title", r"C:\Windows\Fonts\seguisb.ttf")];
+#[cfg(not(windows))]
+const SYSTEM_FONTS: [(&str, &str); 3] = [
+    ("segoe", "/System/Library/Fonts/Supplemental/Arial.ttf"),
+    ("symbols", "/Library/Fonts/Arial Unicode.ttf"),
+    ("title", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
+];
+
+/// Системный шрифт; для заголовков он же, но плотнее.
 pub fn load_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    for (name, file) in [("segoe", "segoeui.ttf"), ("symbols", "seguisym.ttf"), ("title", "seguisb.ttf")] {
-        if let Ok(data) = std::fs::read(format!(r"C:\Windows\Fonts\{file}")) {
+    for (name, file) in SYSTEM_FONTS {
+        if let Ok(data) = std::fs::read(file) {
             fonts.font_data.insert(name.into(), egui::FontData::from_owned(data).into());
             if name != "title" {
                 let list = fonts.families.entry(FontFamily::Proportional).or_default();

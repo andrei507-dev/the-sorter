@@ -235,6 +235,12 @@ The program starts in English the first time. At the bottom of the same menu you
 # Web search
 At the very bottom of the “View” menu you choose where “Search the web” looks for the book: Yandex, Google, Bing or DuckDuckGo. The program cannot know which search engine is chosen in the browser itself. The search opens in the browser chosen in Windows, and only the author and title are sent to the search site.
 
+# On a Mac
+There is a Mac version of the program, for both Apple and Intel processors, macOS 11 or newer. It works the same way, except that “Show in folder” opens Finder and the settings are kept in the user folder: Library/Application Support/Сортировщик.
+The program is not signed with Apple, so after downloading the Mac refuses to open it. Run this once in Terminal:
+xattr -cr /Applications/Сортировщик.app
+(or the path where you put it). Another way: right-click the program, choose “Open” and confirm.
+
 # Font size
 In the dark and light styles the font comes from Windows. If you increase the text size in Windows settings (Accessibility, “Text size”), the program picks it up at the next start. “Larger font”, “Smaller font” and “Default size” change the size in this program only.
 

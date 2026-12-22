@@ -604,7 +604,29 @@ pub fn eta(spent: f64, done: u64, need: u64) -> String {
     }
 }
 
+/// Диск, на котором лежит путь: имя, свободно, всего байт. На Mac имя — название тома.
+#[cfg(not(windows))]
+pub fn disk_space(path: &Path) -> Option<(String, u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let full = std::path::absolute(path).ok()?;
+    let folder = full.ancestors().find(|p| p.exists())?;
+    let name: Vec<u8> = folder.as_os_str().as_bytes().iter().copied().chain([0]).collect();
+    // SAFETY: строка заканчивается нулём, ответ пишется в свою переменную
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(name.as_ptr().cast(), &mut st) } != 0 {
+        return None;
+    }
+    let block = st.f_frsize as u64;
+    let parts: Vec<_> = full.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
+    let volume = match parts.as_slice() {
+        [_, v, name, ..] if v == "Volumes" => name.clone(),
+        _ => "Macintosh HD".to_string(),
+    };
+    Some((volume, st.f_bavail as u64 * block, st.f_blocks as u64 * block))
+}
+
 /// Диск, на котором лежит путь: имя, свободно, всего байт.
+#[cfg(windows)]
 pub fn disk_space(path: &Path) -> Option<(String, u64, u64)> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]

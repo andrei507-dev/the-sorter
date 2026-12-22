@@ -570,7 +570,7 @@ fn handle(lib: &mut Library, report: &mut Option<Report>, item: &Item, r: Ready)
         Verdict::Take(digest) => {
             let (status, dest) = lib.place(item, &r.data, r.book.as_ref(), r.section, digest)?;
             let dest = dest.to_string_lossy().into_owned();
-            (status.to_string(), genres::shown(dest.split('\\').next().unwrap_or("")).to_string(), dest)
+            (status.to_string(), genres::shown(dest.split(['\\', '/']).next().unwrap_or("")).to_string(), dest)
         }
     };
     if let Some(w) = report {

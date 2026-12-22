@@ -122,7 +122,7 @@ fn read_entry(f: &BookFile, path: String) -> Entry {
         Err(_) => Default::default(),
     };
     let title = if book.title.is_empty() { names::stem(&path).to_string() } else { book.title };
-    let section = path.split_once('\\').map_or("", |x| x.0).to_string();
+    let section = path.split_once(['\\', '/']).map_or("", |x| x.0).to_string();
     Entry {
         mtime: f.mtime,
         size: f.size as i64,

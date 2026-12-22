@@ -71,7 +71,7 @@ pub fn plan(ix: &Index, sections: &[&str], progress: &dyn Fn(usize, usize), stop
     let chosen: HashSet<String> = ix.edited()?.into_iter().filter(|(_, e)| e.change.section.is_some()).map(|(p, _)| p).collect();
     let root = ix.library();
     let section = |path: &String| -> Option<&'static str> {
-        let now = path.split('\\').next()?;
+        let now = path.split(['\\', '/']).next()?;
         let book = fb2::parse(&sorting::read_head(&root.join(path)).ok()?)?;
         let new = names::section_of(Some(&book));
         // в «Прочее» и «Без жанра» книга уходит, только если её жанр — одинокий «antique»: в остальных случаях

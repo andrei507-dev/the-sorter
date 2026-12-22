@@ -2305,12 +2305,13 @@ dependencies = [
 
 [[package]]
 name = "sorter"
-version = "1.12.0"
+version = "1.13.0"
 dependencies = [
  "chrono",
  "eframe",
  "egui_extras",
  "encoding_rs",
+ "libc",
  "rayon",
  "regex",
  "rfd",

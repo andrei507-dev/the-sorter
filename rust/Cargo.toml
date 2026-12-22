@@ -1,7 +1,7 @@
 # Паспорт программы: имя, версия и список готовых библиотек.
 [package]
 name = "sorter"
-version = "1.12.0"
+version = "1.13.0"
 edition = "2021"
 
 # Из одного кода получаются две программы: для командной строки и с окном.
@@ -28,6 +28,10 @@ rusqlite = { version = "0.44", features = ["bundled", "functions", "fallible_uin
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "clipboard"] } # окно (библиотека egui)
 egui_extras = "0.38.1"     # таблица для длинных списков
 rfd = { version = "0.18.0", default-features = false } # окна выбора файла и папки
+
+# Mac: свободное место на диске
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 winresource = "0.1"         # значок в файле .exe
