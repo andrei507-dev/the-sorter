@@ -1,0 +1,105 @@
+# Сборка программы для Windows и Mac на компьютерах GitHub.
+# Запускается, когда в репозиторий отправлена метка версии вида v1.15.0, или вручную на вкладке Actions.
+# Готовые файлы появляются в Releases (репозиторий закрытый, его видит только владелец).
+name: Сборка
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Сборка
+        working-directory: rust
+        run: cargo build --release --bin window
+
+      - name: Архив
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust/Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item rust/target/release/window.exe "out/Сортировщик.exe"
+          Compress-Archive -Path "out/Сортировщик.exe" -DestinationPath "Sorter-windows-$version.zip"
+          "ZIP=Sorter-windows-$version.zip" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: ${{ env.ZIP }}
+
+      - name: В Releases
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ZIP }}
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust для Mac на процессорах Apple
+        run: rustup target add aarch64-apple-darwin
+
+      - name: Сборка
+        working-directory: rust
+        run: |
+          cargo build --release --bin window --target aarch64-apple-darwin
+
+      - name: Программа .app
+        run: |
+          APP="Сортировщик.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          # только для Mac на процессорах Apple (M1 и новее)
+          cp rust/target/aarch64-apple-darwin/release/window "$APP/Contents/MacOS/sorter"
+          # значок: самая большая картинка из icon.ico
+          python3 -c "
+          d=open('icon.ico','rb').read(); i=d.rfind(b'\x89PNG'); j=d.find(b'IEND',i)+8
+          open('icon.png','wb').write(d[i:j])"
+          mkdir icon.iconset
+          for s in 16 32 128 256 512; do
+            sips -z $s $s icon.png --out icon.iconset/icon_${s}x${s}.png >/dev/null
+            sips -z $((s*2)) $((s*2)) icon.png --out icon.iconset/icon_${s}x${s}@2x.png >/dev/null
+          done
+          iconutil -c icns icon.iconset -o "$APP/Contents/Resources/icon.icns"
+          VERSION=$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)
+          cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>Сортировщик</string>
+            <key>CFBundleDisplayName</key><string>Сортировщик</string>
+            <key>CFBundleIdentifier</key><string>local.the-sorter</string>
+            <key>CFBundleExecutable</key><string>sorter</string>
+            <key>CFBundleIconFile</key><string>icon</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$VERSION</string>
+            <key>CFBundleVersion</key><string>$VERSION</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
+          sed -i '' 's/^          //' "$APP/Contents/Info.plist"
+          # простая подпись «от себя»: без неё Mac на процессорах Apple программу не запустит
+          codesign --force --deep -s - "$APP"
+          ditto -c -k --keepParent "$APP" "Sorter-mac-$VERSION.zip"
+          echo "ZIP=Sorter-mac-$VERSION.zip" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: ${{ env.ZIP }}
+
+      - name: В Releases
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ZIP }}

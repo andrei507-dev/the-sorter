@@ -1,6 +1,6 @@
 //! Список книг с аннотацией и кнопками, общий для «Поиска» и «Избранного».
 
-use fb2sorter::lang::t;
+use fb2sorter::lang::{english, t};
 use fb2sorter::tr;
 use crate::look::Look;
 use eframe::egui::{self, Align, FontFamily, Key, Label, Panel, RichText, ScrollArea, TextStyle};
@@ -8,6 +8,7 @@ use egui_extras::{Column, TableBuilder};
 use fb2sorter::genres::shown;
 use fb2sorter::index::Entry;
 use std::collections::{BTreeSet, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// Что просят сделать с выбранной книгой.
 #[derive(Clone, Copy, PartialEq)]
@@ -19,7 +20,7 @@ pub enum Action {
     Web, // найти книгу в интернете
 }
 
-const COLUMNS: [(&str, &str, f32); 7] = [
+const COLUMNS: [(&str, &str, f32); 12] = [
     ("★", "★", 28.0),
     ("Автор", "Author", 200.0),
     ("Название", "Title", 280.0),
@@ -27,7 +28,104 @@ const COLUMNS: [(&str, &str, f32); 7] = [
     ("Стр.", "Pages", 70.0),
     ("Серия", "Series", 170.0),
     ("Раздел", "Section", 160.0),
+    ("Язык", "Language", 100.0),
+    ("Издательство", "Publisher", 150.0),
+    ("Переводчик", "Translator", 150.0),
+    ("Размер", "Size", 80.0),
+    ("Добавлена", "Added", 95.0),
 ];
+
+/// Столбцы, которые растягиваются вместе с окном.
+const WIDE: [usize; 5] = [1, 2, 5, 8, 9];
+/// Автора и название убрать нельзя, иначе непонятно, что за книги.
+const ALWAYS: [usize; 2] = [1, 2];
+/// Какие столбцы видны: по биту на столбец. Сначала первые семь, как было раньше.
+static SHOWN: AtomicU32 = AtomicU32::new(0b111_1111);
+/// Выбор столбцов поменяли, его нужно запомнить.
+static CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Выбор столбцов из настроек: номера через запятую.
+pub fn set_columns(saved: &str) {
+    let mut mask = 0u32;
+    for n in saved.split(',').filter_map(|x| x.trim().parse::<usize>().ok()).filter(|n| *n < COLUMNS.len()) {
+        mask |= 1 << n;
+    }
+    if mask != 0 {
+        SHOWN.store(mask | ALWAYS.iter().fold(0, |m, i| m | 1 << i), Ordering::Relaxed);
+    }
+}
+
+/// Если выбор столбцов поменяли — что записать в настройки.
+pub fn columns_to_save() -> Option<String> {
+    CHANGED.swap(false, Ordering::Relaxed).then(|| visible().iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","))
+}
+
+fn visible() -> Vec<usize> {
+    let mask = SHOWN.load(Ordering::Relaxed);
+    (0..COLUMNS.len()).filter(|i| mask & (1 << i) != 0).collect()
+}
+
+fn toggle_column(i: usize) {
+    SHOWN.fetch_xor(1 << i, Ordering::Relaxed);
+    CHANGED.store(true, Ordering::Relaxed);
+}
+
+/// Название языка по коду.
+fn language_name(code: &str) -> &str {
+    match code {
+        "ru" => t("русский", "Russian"),
+        "en" => t("английский", "English"),
+        "uk" => t("украинский", "Ukrainian"),
+        "be" => t("белорусский", "Belarusian"),
+        "de" => t("немецкий", "German"),
+        "fr" => t("французский", "French"),
+        "es" => t("испанский", "Spanish"),
+        "it" => t("итальянский", "Italian"),
+        "pl" => t("польский", "Polish"),
+        "bg" => t("болгарский", "Bulgarian"),
+        "cs" => t("чешский", "Czech"),
+        "lv" => t("латышский", "Latvian"),
+        "lt" => t("литовский", "Lithuanian"),
+        "et" => t("эстонский", "Estonian"),
+        "kk" => t("казахский", "Kazakh"),
+        "ja" => t("японский", "Japanese"),
+        "zh" => t("китайский", "Chinese"),
+        "la" => t("латынь", "Latin"),
+        other => other,
+    }
+}
+
+/// Издательство без кавычек вокруг: "Азбука" и «Азбука» — одно и то же.
+fn unquoted(s: &str) -> &str {
+    let q = |c: char| matches!(c, '"' | '«' | '»' | '“' | '”' | '„');
+    let inner = s.trim().trim_start_matches(q).trim_end_matches(q);
+    if inner.contains(q) { s.trim() } else { inner.trim() }
+}
+
+/// Размер файла: КБ или МБ.
+fn size_text(bytes: i64) -> String {
+    let (kb, mb) = (bytes as f64 / 1024.0, bytes as f64 / 1_048_576.0);
+    let s = if mb >= 1.0 { format!("{mb:.1} {}", t("МБ", "MB")) } else { format!("{} {}", kb.round().max(1.0), t("КБ", "KB")) };
+    if english() { s } else { s.replace('.', ",") }
+}
+
+/// Дата по числу секунд с 1970 года: 2026-12-23.
+fn date_text(secs: f64) -> String {
+    if secs <= 0.0 {
+        return String::new();
+    }
+    // перевод дней в дату по известной формуле (Howard Hinnant, «days_from_civil» наоборот)
+    let z = (secs / 86400.0).floor() as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y}-{m:02}-{d:02}")
+}
 
 pub struct BookList {
     id: &'static str,
@@ -101,6 +199,7 @@ impl BookList {
     fn sort_by(&mut self, col: usize, favs: &HashSet<String>) {
         let back = self.sorted == Some((col, false));
         let number = |s: &str| s.parse::<u64>().unwrap_or(0);
+        let lower = |s: &str| s.to_lowercase();
         match col {
             0 => self.books.sort_by_key(|b| favs.contains(&b.path)),
             1 => self.books.sort_by_cached_key(|b| b.author.to_lowercase()),
@@ -108,6 +207,11 @@ impl BookList {
             3 => self.books.sort_by_key(|b| number(&b.year)),
             4 => self.books.sort_by_key(|b| b.pages),
             5 => self.books.sort_by_cached_key(|b| (b.series.to_lowercase(), number(&b.num))),
+            7 => self.books.sort_by_cached_key(|b| lower(language_name(&b.lang))),
+            8 => self.books.sort_by_cached_key(|b| lower(unquoted(&b.publisher))),
+            9 => self.books.sort_by_cached_key(|b| lower(&b.translator)),
+            10 => self.books.sort_by_key(|b| b.size),
+            11 => self.books.sort_by(|a, b| a.added.total_cmp(&b.added)),
             _ => self.books.sort_by_cached_key(|b| shown(&b.section).to_lowercase()),
         }
         if back {
@@ -189,10 +293,13 @@ impl BookList {
         let height = ui.text_style_height(&TextStyle::Body) + 6.0;
         // ширина столбцов вначале подстраивается под окно, дальше её меняют мышкой
         let fit = (ui.available_width() / 1080.0).clamp(0.65, 1.8);
-        let mut table = TableBuilder::new(ui).striped(false).resizable(true).sense(egui::Sense::click()).auto_shrink(false);
-        for (i, (_, _, width)) in COLUMNS.iter().enumerate() {
-            let last = i + 1 == COLUMNS.len();
-            let column = if last { Column::remainder().at_least(80.0) } else { Column::initial(if (1..=2).contains(&i) || i == 5 { width * fit } else { *width }).at_least(width.min(40.0)) };
+        let cols = visible();
+        // у каждого набора столбцов свои ширины, иначе они перепутаются
+        let mut table = TableBuilder::new(ui).id_salt((self.id, SHOWN.load(Ordering::Relaxed))).striped(false).resizable(true).sense(egui::Sense::click()).auto_shrink(false);
+        for (n, &i) in cols.iter().enumerate() {
+            let width = COLUMNS[i].2;
+            let last = n + 1 == cols.len();
+            let column = if last { Column::remainder().at_least(80.0) } else { Column::initial(if WIDE.contains(&i) { width * fit } else { width }).at_least(width.min(40.0)) };
             table = table.column(column.clip(true));
         }
         if let Some(row) = self.scroll_to.take() {
@@ -201,7 +308,8 @@ impl BookList {
         let (mut sort, mut action, mut pick) = (None, None, None);
         table
             .header(height + 2.0, |mut header| {
-                for (i, (ru, en, _)) in COLUMNS.iter().enumerate() {
+                for &i in &cols {
+                    let (ru, en, _) = COLUMNS[i];
                     let name = t(ru, en);
                     let mark = match self.sorted {
                         Some((c, back)) if c == i => if back { " ▼" } else { " ▲" },
@@ -213,6 +321,19 @@ impl BookList {
                     if cell.clicked() {
                         sort = Some(i);
                     }
+                    // правая кнопка по заголовку: какие столбцы показывать
+                    cell.context_menu(|ui| {
+                        ui.label(RichText::new(t("Столбцы", "Columns")).weak());
+                        let mask = SHOWN.load(Ordering::Relaxed);
+                        for (c, (ru, en, _)) in COLUMNS.iter().enumerate() {
+                            let mut on = mask & (1 << c) != 0;
+                            let fixed = ALWAYS.contains(&c);
+                            let label = if c == 0 { t("★ Избранное", "★ Favorites") } else { t(ru, en) };
+                            if ui.add_enabled(!fixed, egui::Checkbox::new(&mut on, label)).changed() {
+                                toggle_column(c);
+                            }
+                        }
+                    });
                 }
             })
             .body(|body| {
@@ -224,9 +345,11 @@ impl BookList {
                     let star = if fav { "★" } else { "" };
                     let pages = b.pages.map_or(String::new(), |p| format!("~{p}"));
                     let series = format!("{} {}", b.series, if b.series.is_empty() { "" } else { &b.num });
-                    for text in [star, &b.author, &b.title, &b.year, &pages, series.trim_end(), shown(&b.section)] as [&str; 7] {
+                    let (size, added) = (size_text(b.size), date_text(b.added));
+                    let texts: [&str; 12] = [star, &b.author, &b.title, &b.year, &pages, series.trim_end(), shown(&b.section), language_name(&b.lang), unquoted(&b.publisher), &b.translator, &size, &added];
+                    for &c in &cols {
                         row.col(|ui| {
-                            ui.add(Label::new(text).truncate());
+                            ui.add(Label::new(texts[c]).truncate());
                         });
                     }
                     let r = row.response();
@@ -300,6 +423,16 @@ fn fav_name(fav: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_helpers() {
+        assert_eq!(unquoted("\"Азбука-классика\""), "Азбука-классика");
+        assert_eq!(unquoted("«Азбука»"), "Азбука");
+        assert_eq!(unquoted("Издательство «Мир»"), "Издательство «Мир»");
+        assert_eq!(date_text(0.0), "");
+        assert_eq!(date_text(1_766_448_000.0), "2025-12-23");
+        assert_eq!(date_text(951_782_400.0), "2000-02-29");
+    }
 
     #[test]
     fn picks_several() {

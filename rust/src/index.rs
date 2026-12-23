@@ -15,7 +15,7 @@ pub const INDEX_NAME: &str = "_индекс.sqlite";
 pub const SEARCH_LIMIT: usize = 1000; // сколько найденных книг показывать
 pub const SECTION_LIMIT: usize = 20000;
 
-const FIELDS: &str = "path, mtime, size, author, title, series, num, year, annotation, section, pages";
+const FIELDS: &str = "path, mtime, size, author, title, series, num, year, annotation, section, pages, lang, publisher, translator, added";
 const ORDER: &str = "author COLLATE NOCASE, series COLLATE NOCASE, CAST(num AS INTEGER), title COLLATE NOCASE";
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -34,6 +34,10 @@ pub struct Entry {
     pub annotation: String,
     pub section: String,
     pub pages: Option<i64>, // None — посчитать не удалось
+    pub lang: String,       // язык самого текста: ru, en, uk…
+    pub publisher: String,
+    pub translator: String,
+    pub added: f64, // когда книга появилась в библиотеке
 }
 
 fn entry(r: &Row) -> rusqlite::Result<Entry> {
@@ -49,6 +53,10 @@ fn entry(r: &Row) -> rusqlite::Result<Entry> {
         annotation: r.get(8)?,
         section: r.get(9)?,
         pages: r.get(10)?,
+        lang: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
+        publisher: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
+        translator: r.get::<_, Option<String>>(13)?.unwrap_or_default(),
+        added: r.get::<_, Option<f64>>(14)?.unwrap_or_default(),
     })
 }
 
@@ -118,12 +126,41 @@ pub fn library_files(root: &Path) -> io::Result<Vec<BookFile>> {
     Ok(out)
 }
 
-/// Читает книгу с диска и готовит строку индекса.
-fn read_entry(f: &BookFile, path: String) -> Entry {
-    let (book, pages) = match std::fs::read(&f.full) {
-        Ok(raw) => (fb2::parse(&raw).unwrap_or_default(), Some(text::count_pages(&raw) as i64)),
-        Err(_) => Default::default(),
+/// Язык текста книги: русский узнаём по самому тексту, остальные берём из описания.
+fn language(book: &fb2::Book) -> String {
+    if book.russian_text {
+        return "ru".to_string();
+    }
+    let code: String = book.lang.trim().to_lowercase().chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    match code.as_str() {
+        "rus" => "ru".to_string(),
+        "eng" => "en".to_string(),
+        "ukr" | "ua" => "uk".to_string(),
+        "bel" | "by" => "be".to_string(),
+        _ if code.len() == 2 || code.len() == 3 => code,
+        _ => String::new(),
+    }
+}
+
+/// Начало файла: в нём описание книги. Для книг, у которых уже есть число страниц.
+fn read_head(full: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    std::fs::File::open(full)?.take(fb2::HEAD_LIMIT as u64).read_to_end(&mut raw)?;
+    Ok(raw)
+}
+
+/// Читает книгу с диска и готовит строку индекса. pages — число страниц, если оно уже известно:
+/// тогда хватает начала файла.
+fn read_entry_with(f: &BookFile, path: String, pages: Option<i64>) -> Entry {
+    let (book, pages) = match pages {
+        Some(n) => (read_head(&f.full).ok().and_then(|raw| fb2::parse(&raw)).unwrap_or_default(), Some(n)),
+        None => match std::fs::read(&f.full) {
+            Ok(raw) => (fb2::parse(&raw).unwrap_or_default(), Some(text::count_pages(&raw) as i64)),
+            Err(_) => Default::default(),
+        },
     };
+    let lang = language(&book);
     let title = if book.title.is_empty() { names::stem(&path).to_string() } else { book.title };
     let section = path.split_once(['\\', '/']).map_or("", |x| x.0).to_string();
     Entry {
@@ -137,8 +174,16 @@ fn read_entry(f: &BookFile, path: String) -> Entry {
         annotation: book.annotation,
         section,
         pages,
+        lang,
+        publisher: book.publisher,
+        translator: book.translators.join("; "),
+        added: 0.0, // insert() сохранит прежнюю дату или поставит сегодняшнюю
         path,
     }
+}
+
+fn read_entry(f: &BookFile, path: String) -> Entry {
+    read_entry_with(f, path, None)
 }
 
 /// Что изменилось при обновлении индекса.
@@ -195,6 +240,11 @@ impl Index {
         let has_pages = db.prepare("SELECT 1 FROM pragma_table_info('books') WHERE name='pages'")?.exists([])?;
         if !has_pages {
             db.execute_batch("ALTER TABLE books ADD COLUMN pages INTEGER")?;
+        }
+        for (column, kind) in [("lang", "TEXT"), ("publisher", "TEXT"), ("translator", "TEXT"), ("added", "REAL")] {
+            if !db.prepare("SELECT 1 FROM pragma_table_info('books') WHERE name=?1")?.exists([column])? {
+                db.execute_batch(&format!("ALTER TABLE books ADD COLUMN {column} {kind}"))?;
+            }
         }
         for column in ["title", "series", "num", "author", "annotation"] {
             if !db.prepare("SELECT 1 FROM pragma_table_info('edits') WHERE name=?1")?.exists([column])? {
@@ -263,8 +313,14 @@ impl Index {
     ) -> Result<()> {
         let m = std::fs::metadata(file)?;
         let f = BookFile { full: file.to_path_buf(), size: m.len(), mtime: mtime(&m)? };
-        let row = read_entry(&f, new.to_string());
+        let mut row = read_entry(&f, new.to_string());
         let t = self.db.transaction()?;
+        // книга та же, только переехала: дата добавления остаётся
+        let was: Option<(Option<f64>, f64)> =
+            t.query_row("SELECT added, mtime FROM books WHERE path=?1", [old], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        if let Some((a, m)) = was {
+            row.added = a.unwrap_or(m);
+        }
         delete(&t, old)?;
         insert(&t, &row)?;
         t.execute("UPDATE OR REPLACE favorites SET path=?2 WHERE path=?1", [old, new])?;
@@ -290,10 +346,10 @@ impl Index {
     /// Сверяет индекс с папкой: читает новые и изменённые книги, убирает исчезнувшие.
     /// stop() -> true прерывает, остальное дочитается в следующий раз.
     pub fn update(&mut self, progress: &dyn Fn(usize, usize), stop: &dyn Fn() -> bool) -> Result<Updated> {
-        let mut known: HashMap<String, (f64, i64, Option<i64>)> = HashMap::new();
+        let mut known: HashMap<String, (f64, i64, Option<i64>, bool)> = HashMap::new();
         {
-            let mut q = self.db.prepare("SELECT path, mtime, size, pages FROM books")?;
-            let rows = q.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?;
+            let mut q = self.db.prepare("SELECT path, mtime, size, pages, lang IS NOT NULL FROM books")?;
+            let rows = q.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))?;
             for row in rows {
                 let (path, v) = row?;
                 known.insert(path, v);
@@ -302,10 +358,12 @@ impl Index {
         let mut todo = Vec::new();
         for f in library_files(&self.library)? {
             let path = f.full.strip_prefix(&self.library)?.to_string_lossy().into_owned();
-            // книги без числа страниц (из старого индекса) тоже перечитываем
-            let fresh = matches!(known.remove(&path), Some((m, s, Some(_))) if m == f.mtime && s == f.size as i64);
-            if !fresh {
-                todo.push((f, path));
+            // книги без числа страниц или языка (из старого индекса) тоже перечитываем;
+            // если страницы уже посчитаны, хватит начала файла
+            match known.remove(&path) {
+                Some((m, s, Some(_), true)) if m == f.mtime && s == f.size as i64 => {}
+                Some((m, s, Some(n), false)) if m == f.mtime && s == f.size as i64 => todo.push((f, path, Some(n))),
+                _ => todo.push((f, path, None)),
             }
         }
         let mut done = Updated::default();
@@ -322,7 +380,7 @@ impl Index {
             if stop() {
                 break;
             }
-            let rows: Vec<Entry> = part.par_iter().map(|(f, path)| read_entry(f, path.clone())).collect();
+            let rows: Vec<Entry> = part.par_iter().map(|(f, path, pages)| read_entry_with(f, path.clone(), *pages)).collect();
             let t = self.db.transaction()?;
             for row in &rows {
                 insert(&t, row)?;
@@ -553,14 +611,27 @@ fn write_edit(db: &Connection, path: &str, e: &Edit) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Записывает книгу. Дата добавления у книги, которая уже была, остаётся прежней;
+/// у книг из старого индекса это время файла, у новых — сейчас.
 fn insert(db: &Connection, e: &Entry) -> rusqlite::Result<()> {
+    let before: Option<(Option<f64>, f64)> = db
+        .prepare_cached("SELECT added, mtime FROM books WHERE path=?1")?
+        .query_row([&e.path], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let added = match before {
+        _ if e.added > 0.0 => e.added,
+        Some((Some(a), _)) => a,
+        Some((None, m)) => m,
+        None => std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()),
+    };
     delete(db, &e.path)?;
     let key = norm(&[e.author.as_str(), &e.title, &e.series].join(" "));
     db.prepare_cached(&format!(
-        "INSERT INTO books({FIELDS}, key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+        "INSERT INTO books({FIELDS}, key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
     ))?
     .execute(params![
-        e.path, e.mtime, e.size, e.author, e.title, e.series, e.num, e.year, e.annotation, e.section, e.pages, key
+        e.path, e.mtime, e.size, e.author, e.title, e.series, e.num, e.year, e.annotation, e.section, e.pages,
+        e.lang, e.publisher, e.translator, added, key
     ])?;
     db.prepare_cached("INSERT INTO books_fts(rowid, key) VALUES (?1, ?2)")?.execute(params![db.last_insert_rowid(), key])?;
     Ok(())
@@ -627,5 +698,20 @@ mod tests {
         assert!(!ix.toggle_fav(&found[0].path).unwrap());
         drop(ix);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    #[test]
+    fn language_codes() {
+        let b = |lang: &str, ru: bool| fb2::Book { lang: lang.into(), russian_text: ru, ..Default::default() };
+        assert_eq!(language(&b("en", true)), "ru");
+        assert_eq!(language(&b("EN", false)), "en");
+        assert_eq!(language(&b("eng", false)), "en");
+        assert_eq!(language(&b("uk-UA", false)), "uk");
+        assert_eq!(language(&b("", false)), "");
     }
 }

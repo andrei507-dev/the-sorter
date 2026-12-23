@@ -87,6 +87,7 @@ impl Window {
         let mut search = Search::new();
         search.sift_mode = set.get("sift_mode") == Some("1");
         web::choose(set.get("search_engine").unwrap_or("yandex"));
+        list::set_columns(set.get("columns").unwrap_or(""));
         search.side_open = set.get("side_panel") != Some("0");
         Window {
             look,
@@ -682,6 +683,9 @@ impl eframe::App for Window {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(cols) = list::columns_to_save() {
+            self.set.save(&[("columns", cols)]);
+        }
         self.receive();
         let ctx = ui.ctx().clone();
         self.place.watch(&ctx);

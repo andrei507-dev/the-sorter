@@ -65,6 +65,13 @@ impl Help {
                     let put = |ui: &mut egui::Ui, t: RichText| ui.add(Label::new(t).selectable(true).wrap());
                     put(ui, title(name).heading());
                     for line in body.lines().filter(|l| !l.trim().is_empty()) {
+                        let with_version;
+                        let line = if line.contains("{version}") {
+                            with_version = line.replace("{version}", env!("CARGO_PKG_VERSION"));
+                            with_version.as_str()
+                        } else {
+                            line
+                        };
                         if let Some(head) = line.strip_prefix("# ") {
                             ui.add_space(8.0);
                             put(ui, title(head));

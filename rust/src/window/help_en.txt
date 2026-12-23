@@ -148,11 +148,12 @@ The lists on the Search and Favorites tabs work the same way.
 - A double click, Enter or the “Open book” button opens it in your fb2 reader.
 - “Show in folder” opens Explorer at this file.
 - Click a column header to sort the list, and click again to reverse the order.
+- Right-click a column header to see the list of columns. Tick the boxes to add the book's language, publisher, translator, file size and the date the book came into the library, or to remove columns you don't need. Author and title always stay. Your choice is remembered.
 - “Edit…” opens a dialog where you can change the author, title, series, year, genre and annotation of the book.
 - The right mouse button opens a menu with the same actions. At the bottom of that menu there is “Search the web”: your browser opens with the author and title of the book in the search. The same button is in the “Edit…” window, so you can copy what you need from the browser and paste it into the fields.
 - The up and down arrows, PageUp and PageDown move through the list.
 
-The number of pages is approximate, so it is marked with ~.
+The number of pages is approximate, so it is marked with ~. If the text is Russian, the program sees this from the text itself: the language written in a book's description is sometimes wrong. For books that were in the library before version 1.15, the date added is the time the file was last written.
 
 # Editing a book
 Select a book and press “Edit…”. Change what you need and press “Save”.
@@ -300,3 +301,16 @@ Open the Search tab and wait until “Index is ready” appears at the bottom ri
 
 # “Checking the library…” is shown at the bottom right
 The program compares the list of books with the files in the folder, which takes time in a large library. Then “Updating the search index” appears: the program is reading the new books. You can already search at this point. Only the very first index has to be waited for.
+
+=== About
+The Sorter for fb2, version {version}.
+
+The program sorts fb2 books from archives and folders by genre and author, removes duplicates while keeping the best copy, and helps you search the library. It never changes the source archives.
+
+# Who made it
+Idea, testing and every decision: Andrei. The code was written in Rust together with Claude, the assistant from Anthropic.
+
+# What is inside
+- The window is made with egui, and the search index is kept in SQLite.
+- It runs on Windows 10 and 11 and on Macs with Apple processors.
+- Settings are kept in window.txt next to the program, on a Mac in Library/Application Support/Сортировщик.
