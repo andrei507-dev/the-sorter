@@ -697,7 +697,14 @@ mod tests {
         assert_eq!((s.copied, s.replaced, s.already), (0, 0, 2));
 
         // лучший вариант с картинкой заменяет книгу, но исправления остаются
-        let better = [&one[..one.len() - 14], b"<binary id=\"1\">AAAA</binary></FictionBook>"].concat();
+        let picture = format!("<binary id=\"1\">{}</binary></FictionBook>", "A".repeat(4000));
+        // картинка, которая стоит в тексте и не значок
+        let with_picture = |raw: &[u8], id: &str| -> Vec<u8> {
+            let end = raw.windows(7).position(|w| w == b"</body>").unwrap();
+            let tail = picture.replace("id=\"1\"", &format!("id=\"{id}\""));
+            [&raw[..end], format!("<image l:href=\"#{id}\"/>").as_bytes(), &raw[end..raw.len() - 14], tail.as_bytes()].concat()
+        };
+        let better = with_picture(&one, "1");
         std::fs::write(src.join("3.fb2"), &better).unwrap();
         assert_eq!(sort().replaced, 1);
         let b = fb2::parse(&std::fs::read(lib.join(&new)).unwrap()).unwrap();
@@ -712,7 +719,7 @@ mod tests {
         assert_eq!(ix.favorites().unwrap()[0].author, "Лемм Станислав");
         drop(ix);
         assert_eq!(sort().copied, 0);
-        let better = [&better[..better.len() - 14], b"<binary id=\"2\">AAAA</binary></FictionBook>"].concat();
+        let better = with_picture(&better, "2");
         std::fs::write(src.join("4.fb2"), &better).unwrap();
         let s = sort();
         assert_eq!((s.copied, s.replaced), (0, 1));

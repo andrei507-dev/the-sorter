@@ -140,6 +140,21 @@ fn first_author(b: &Book) -> &str {
     b.authors.first().map_or("", |a| a.as_str())
 }
 
+/// Кладёт прежний файл книги в «_Заменённые» на то же место, что и в библиотеке. Занято — добавляет « 2», « 3»…
+pub(crate) fn put_aside(root: &Path, path: &Path, raw: &[u8]) -> io::Result<PathBuf> {
+    let base = root.join(names::REPLACED).join(path);
+    let (stem, ext) = (names::stem(&name_of(&base)).to_string(), base.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy())));
+    let mut to = base.clone();
+    let mut n = 2;
+    while to.exists() {
+        to = base.with_file_name(format!("{stem} {n}{ext}"));
+        n += 1;
+    }
+    std::fs::create_dir_all(to.parent().unwrap_or(root))?;
+    std::fs::write(&to, raw)?;
+    Ok(to)
+}
+
 fn lower(p: &Path) -> String {
     p.to_string_lossy().to_lowercase()
 }
@@ -253,18 +268,21 @@ impl Library<'_> {
                     best = Some((i, old, text::count_pages(&raw), raw));
                 }
             }
-            if let Some((i, old, old_pages, old_raw)) = best {
+            // рассказ в библиотеке сборник с тем же названием не вытесняет: оба остаются как разные издания
+            if let Some((i, old, old_pages, old_raw)) = best.filter(|(_, old, _, _)| !old.part_of(&new)) {
                 let (path, old_size) = (twins[i].path.clone(), twins[i].size);
-                if !new.better_than(&old) {
+                let Some(why) = new.better_reason(&old) else {
                     self.seen.insert(digest, path.clone());
                     self.stats.same_edition += 1;
                     return Ok((t("такое издание уже есть, вариант в библиотеке не хуже", "same edition already present, the library copy is no worse"), path));
-                }
+                };
                 // путь прежний: на нём держатся «Избранное» и место книги в библиотеке
                 // если вы исправляли эту книгу, исправления вписываются и в новый вариант
                 let again = self.edits.get(&path).and_then(|e| edit::repeat(&old_raw, data, e));
                 let data = again.as_ref().map_or(data, |(d, _)| d);
                 if !self.dry_run {
+                    // прежний вариант не пропадает: его можно вернуть из «_Заменённые»
+                    put_aside(root, &path, &old_raw)?;
                     write_book(&root.join(&path), data)?;
                     if let Some((_, e)) = again.as_ref() {
                         Index::open(root).and_then(|ix| ix.save_edit(&path.to_string_lossy(), e)).map_err(io::Error::other)?;
@@ -279,8 +297,8 @@ impl Library<'_> {
                 self.stats.replaced += 1;
                 self.stats.bytes_copied += data.len() as i64 - old_size as i64;
                 self.stats.swaps.push(tr!(
-                    "{} (картинок: было {}, стало {}; страниц: было {old_pages}, стало {})",
-                    "{} (pictures: {} before, {} now; pages: {old_pages} before, {} now)",
+                    "{} ({why}; картинок: было {}, стало {}; страниц: было {old_pages}, стало {})",
+                    "{} ({why}; pictures: {} before, {} now; pages: {old_pages} before, {} now)",
                     path.display(),
                     old.images,
                     new.images,

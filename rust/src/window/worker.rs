@@ -3,7 +3,7 @@
 use fb2sorter::lang::t;
 use fb2sorter::tr;
 use eframe::egui;
-use fb2sorter::adult;
+use fb2sorter::{adult, dupes};
 use fb2sorter::edit::{self, Change};
 use fb2sorter::marks;
 use fb2sorter::sift::{self, Done, Plan};
@@ -28,6 +28,8 @@ pub enum Ask {
     Carry(Arc<Plan>, Arc<AtomicBool>), // перенести
     FindAdult(Arc<AtomicBool>),        // найти книги «18+»
     CarryAdult { plan: Plan, keep: Vec<String>, stop: Arc<AtomicBool> }, // keep — эти больше не предлагать
+    FindDupes(Arc<AtomicBool>),                        // найти повторы в библиотеке
+    CarryDupes(Arc<dupes::Plan>, Arc<AtomicBool>),      // убрать лишние в «_Заменённые»
     Reload, // индекс обновился, списки нужно прочитать заново
     Backup, // сохранить копию отметок сейчас
 }
@@ -44,6 +46,7 @@ pub enum Answer {
     Sifting(usize, usize),
     Planned(Plan),
     FoundAdult(adult::Search),
+    FoundDupes(dupes::Plan),
     Carried(Done),
     SiftFailed(String),
     Failed(String),
@@ -174,7 +177,7 @@ fn carry(ix: &mut Index, plan: &Plan, list: &Path, stop: &AtomicBool, out: &Out)
 
 fn answer(ix: &mut Index, ask: Ask, out: &Out) -> Result<()> {
     // после этого отметки могли измениться
-    let marks = matches!(ask, Ask::Edit(..) | Ask::Undo(_) | Ask::Carry(..) | Ask::CarryAdult { .. } | Ask::Toggle(_) | Ask::Backup);
+    let marks = matches!(ask, Ask::Edit(..) | Ask::Undo(_) | Ask::Carry(..) | Ask::CarryAdult { .. } | Ask::CarryDupes(..) | Ask::Toggle(_) | Ask::Backup);
     let done = act(ix, ask, out);
     if marks {
         backup(ix.library().to_path_buf(), out);
@@ -208,6 +211,21 @@ fn act(ix: &mut Index, ask: Ask, out: &Out) -> Result<()> {
             Ok(list) => carry(ix, &plan, &list, &stop, out),
             Err(e) => out.send(Answer::SiftFailed(e.to_string())),
         },
+        Ask::FindDupes(stop) => {
+            match dupes::plan(ix, &|done, total| out.send(Answer::Sifting(done, total)), &|| stop.load(Ordering::Relaxed)) {
+                Ok(Some(plan)) => out.send(Answer::FoundDupes(plan)),
+                Ok(None) => {}
+                Err(e) => out.send(Answer::SiftFailed(e.to_string())),
+            }
+        }
+        Ask::CarryDupes(plan, stop) => {
+            let list = dupes::free_list(ix.library());
+            let progress = |done, total| out.send(Answer::Sifting(done, total));
+            match dupes::carry(ix, &plan, &list, &progress, &|| stop.load(Ordering::Relaxed)) {
+                Ok(done) => out.send(Answer::Carried(done)),
+                Err(e) => out.send(Answer::SiftFailed(e.to_string())),
+            }
+        }
         Ask::Open { .. } => {}
         Ask::Reload => lists(ix, out)?,
         Ask::Favorites => out.send(Answer::Favorites(ix.favorites()?)),

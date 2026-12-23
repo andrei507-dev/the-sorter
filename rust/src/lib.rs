@@ -2,6 +2,7 @@
 
 pub mod adult;
 pub mod marks;
+pub mod dupes;
 pub mod edit;
 pub mod entities;
 pub mod fb2;

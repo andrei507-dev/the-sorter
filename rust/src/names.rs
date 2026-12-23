@@ -5,6 +5,8 @@ use crate::genres;
 use std::path::{Path, PathBuf};
 
 pub const FOREIGN: &str = "Иностранные";
+/// Сюда уходят файлы, которые заменил вариант получше, и убранные повторы. В индекс и поиск они не попадают.
+pub const REPLACED: &str = "_Заменённые";
 pub const CHECK: &str = "Проверить";
 pub const NO_DESCRIPTION: &str = "_Без описания";
 const NO_AUTHOR: &str = "Неизвестный автор";

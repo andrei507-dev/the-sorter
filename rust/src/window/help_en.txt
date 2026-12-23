@@ -83,13 +83,18 @@ Before placing a book, the program looks in the library for books with the same 
 It is skipped. So you can safely run the same archive again.
 
 # The same edition, but a different file
-The better version stays:
-- the one with more pictures;
-- if the pictures are equal, the one with more text.
+The better version stays. The program compares in this order and stops at the first difference:
+1. A full book beats a free sample. A sample is recognised by the words “end of the free sample” and by a text noticeably shorter, under 90 % of the other.
+2. If it is the same file in different versions (they share a document id in the description), the newer version wins: typos are usually fixed in it.
+3. More pictures. Only illustrations and the cover that appear in the book count. Icons, banners and pictures the book never points to do not.
+4. Noticeably better formatted text: notes, chapters, the letter «ё», real dashes and quotes, no traces of bad scanning such as Latin letters inside Russian words.
+5. More text, by at least 2 %. Site inserts such as “Downloaded from…”, “Read also” and links do not count.
+6. Even slightly better formatted text.
+7. A more complete description: annotation, cover, series, year, genre, publisher.
 
-If the new book is better, it takes the place of the old one under the same name. The Favorites mark is kept. The old file is not kept. The number of replacements and the first 50 of them are in the log, and a dry run report shows the full list in advance.
+If the new book is better, it takes the place of the old one under the same name. The Favorites mark is kept. The old file is not lost: it goes to the “_Заменённые” folder in the library, under the same path it had. You can bring it back from there, or delete it once you are sure the replacement is good. The number of replacements, the first 50 of them and the reason for each are in the log, and a dry run report shows the full list in advance.
 
-A noticeably shorter text, such as a free sample, never replaces a full book, even if it has more pictures.
+Books you changed in “Edit…” are not pushed out: your edits are written into the new version too.
 
 # Another edition or translation
 Both books stay. To tell them apart, the year of publication is added to the name: “Title 2015”. If that is the same too, the publisher or translator is added, and if nothing differs, a number: “Title 2”.
@@ -97,7 +102,10 @@ Both books stay. To tell them apart, the year of publication is added to the nam
 # How the program knows it is the same edition
 It compares the year of publication, the publisher and the translator, and then the text itself. If the details or the text differ, the books are treated as different and both stay.
 
-Duplicates that were in the library before are not removed by sorting.
+# Duplicates already in the library
+Sorting leaves them alone. For them there is “View” → “Remove duplicates…” (shown when “Sorting-out mode” is on). The program compares books with the same author and title, finds the same edition in several files, and shows how many there are and why it keeps one copy or another. Extra files go to “_Заменённые”, and a list of what went where is saved in the library folder: “_Повторы 1.txt”. Books you edited always stay, and Favorites move to the kept copy.
+
+The program does not show the “_Заменённые” folder and does not search it. You can delete it as a whole when you no longer need it.
 
 === What is skipped
 Some files in large archives are not really books: stubs, fragments, lists of links. The program does not copy them.
@@ -179,7 +187,7 @@ A book often has several marks. The narrower genre is chosen by the first one th
 New books go into narrower genres right away when sorting. Books sorted earlier are moved by the “Sort out…” button above the list: turn on “View” → “Sorting-out mode” and pick a section on the left, such as Science fiction and fantasy. A book whose genre you chose yourself in “Edit…” is left alone. If you choose a big section in “Edit…”, the narrower genre marks are removed from the book and it stays where you said.
 
 # Sorting-out mode
-The tick “View” → “Sorting-out mode” shows the tools for tidying up: the “Sort out…” button for every genre and the items “Hide 18+” and “Collect 18+…” in the “View” menu. Without the tick the window is simpler, for example when someone else looks at the library. If the “18+” section is hidden, it stays hidden after the tick is removed.
+The tick “View” → “Sorting-out mode” shows the tools for tidying up: the “Sort out…” button for every genre and the items “Hide 18+”, “Collect 18+…” and “Remove duplicates…” in the “View” menu. Without the tick the window is simpler, for example when someone else looks at the library. If the “18+” section is hidden, it stays hidden after the tick is removed.
 
 “Sort out…” finds the books in the chosen section that sorting would now put elsewhere, and shows how many there are and where they go. This happens when the program has learned something new. For example:
 - the language in the book description is wrong, “en” for a Russian translation. The program looks at the text itself, and such a book leaves “Foreign”;

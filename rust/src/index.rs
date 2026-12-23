@@ -106,6 +106,9 @@ pub fn library_files(root: &Path) -> io::Result<Vec<BookFile>> {
             let e = e?;
             let m = e.metadata()?;
             if m.is_dir() {
+                if dir == root && e.file_name() == names::REPLACED {
+                    continue; // заменённые файлы — не книги библиотеки
+                }
                 queue.push(e.path());
             } else if e.file_name().to_string_lossy().to_lowercase().ends_with(".fb2") {
                 out.push(BookFile { full: e.path(), size: m.len(), mtime: mtime(&m)? });
@@ -336,6 +339,18 @@ impl Index {
     }
 
     /// Путь, размер, автор и название каждой книги: по ним сортировка ищет повторы.
+    /// Убирает книгу из индекса: её файл ушёл. «Избранное» переходит к книге, которая остаётся вместо неё.
+    pub fn forget(&mut self, path: &str, heir: &str, remove: impl FnOnce() -> io::Result<()>) -> Result<()> {
+        let t = self.db.transaction()?;
+        t.execute("UPDATE OR IGNORE favorites SET path=?2 WHERE path=?1", [path, heir])?;
+        t.execute("DELETE FROM favorites WHERE path=?1", [path])?;
+        t.execute("DELETE FROM not_adult WHERE path=?1", [path])?;
+        delete(&t, path)?;
+        remove()?;
+        t.commit()?;
+        Ok(())
+    }
+
     pub fn catalog(&self) -> Result<Vec<(String, u64, String, String)>> {
         let mut q = self.db.prepare("SELECT path, size, author, title FROM books ORDER BY id")?;
         let rows = q.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get(2)?, r.get(3)?)))?;

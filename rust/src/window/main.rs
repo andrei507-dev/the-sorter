@@ -223,6 +223,11 @@ impl Window {
                         s.planned(plan);
                     }
                 }
+                Answer::FoundDupes(plan) => {
+                    if let Some(s) = &mut self.sift {
+                        s.found_dupes(plan);
+                    }
+                }
                 Answer::FoundAdult(found) => {
                     if let Some(s) = &mut self.sift {
                         s.found(found);
@@ -365,6 +370,14 @@ impl Window {
             let hint = t("Найти такие книги во всей библиотеке. Сначала покажу список", "Find such books in the whole library. You see the list first");
             if collect.on_hover_text(hint).on_disabled_hover_text(t("Подождите, пока закончится сортировка или обновление индекса", "Wait until the sorting or the index update finishes")).clicked() {
                 let (dialog, ask) = sift::Sift::new_adult();
+                self.sift = Some(dialog);
+                self.send(ask);
+                ui.close();
+            }
+            let dupes = ui.add_enabled(free, egui::Button::new(t("Убрать повторы…", "Remove duplicates…")));
+            let hint = t("Найти одно и то же издание в нескольких файлах и оставить лучший. Сначала покажу, что нашлось", "Find the same edition in several files and keep the best one. You see what was found first");
+            if dupes.on_hover_text(hint).on_disabled_hover_text(t("Подождите, пока закончится сортировка или обновление индекса", "Wait until the sorting or the index update finishes")).clicked() {
+                let (dialog, ask) = sift::Sift::new_dupes();
                 self.sift = Some(dialog);
                 self.send(ask);
                 ui.close();

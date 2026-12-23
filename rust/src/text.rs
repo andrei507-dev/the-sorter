@@ -5,6 +5,7 @@ use crate::tr;
 use crate::fb2::{self, Book};
 use crate::{genres, names};
 use regex::Regex;
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::LazyLock;
@@ -179,30 +180,90 @@ impl Hasher for Mixed {
     }
 }
 
-/// Один файл книги: картинки и текст.
+/// Вставки сайтов в тексте книги: такие абзацы не считаются ни в длину, ни при сравнении текста.
+const SITE_NOISE: &[&str] = &[
+    "скачано с", "скачать книгу", "скачать бесплатно", "читайте также", "читать онлайн", "спасибо, что скачали",
+    "все книги автора", "в других форматах", "litres", "литрес", "flibusta", "флибуста", "royallib", "litmir",
+    "rulit", "aldebaran", "itexts", "bookz", "fb2.top", "author.today", "ознакомительный фрагмент",
+];
+const SMALL_IMAGE: usize = 3000; // столько знаков base64 (около 2 КБ) — значок или баннер, а не иллюстрация
+
+static PARAGRAPH_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</(?:\w+:)?(?:p|v|subtitle|text-author)>").unwrap());
+static DOC_INFO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<(?:\w+:)?document-info\b[^>]*>(.*?)</(?:\w+:)?document-info>").unwrap());
+static DOC_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<(?:\w+:)?id\b[^>]*>(.*?)</(?:\w+:)?id>").unwrap());
+static DOC_VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<(?:\w+:)?version\b[^>]*>\s*(\d+(?:[.,]\d+)?)").unwrap());
+static BINARY_ID: LazyLock<BytesRegex> = LazyLock::new(|| BytesRegex::new(r#"<(?:\w+:)?binary\b[^>]*\bid\s*=\s*["']([^"']+)["'][^>]*>"#).unwrap());
+static HREF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"href\s*=\s*["']#([^"']+)["']"#).unwrap());
+static NOTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<(?:\w+:)?body\b[^>]*\bname\s*=\s*["'](?:notes|comments)["']"#).unwrap());
+static SECTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(?:\w+:)?section\b").unwrap());
+
+/// Один файл книги: картинки, текст и его качество.
 pub struct Variant {
-    pub images: usize,
-    length: usize,
+    pub images: usize, // иллюстрации и обложка: картинки, которые стоят в книге и не совсем мелкие
+    length: usize,     // знаков в словах, без вставок сайтов
     shingles: HashSet<u64, BuildHasherDefault<Mixed>>, // отрывки по четыре слова
+    fragment: bool,    // ознакомительный фрагмент
+    doc_id: String,    // внутренний номер документа: у разных версий одного файла он общий
+    version: f64,      // версия файла, её повышает тот, кто вычитывал книгу
+    quality: i32,      // оформление: сноски, главы, «ё», типографика, минус следы плохого распознавания
+    described: i32,    // полнота описания: аннотация, обложка, серия, год, жанр, издательство
 }
 
 impl Variant {
     pub fn new(raw: &[u8]) -> Self {
+        // картинки, на которые есть ссылка в книге (обложка или иллюстрация), и не значки
         let text = fb2::decode(&without_images(raw, &BINARY, &BINARY_END));
-        let plain = fb2::strip_tags(body(&text), " ");
-        let words = words(&fb2::unescape(&plain));
+        let used: HashSet<&str> = HREF.captures_iter(&text).filter_map(|c| c.get(1)).map(|m| m.as_str()).collect();
+        let mut images = 0;
+        for c in BINARY_ID.captures_iter(raw) {
+            let (Some(all), Some(id)) = (c.get(0), c.get(1)) else { continue };
+            let size = BINARY_END.find_at(raw, all.end()).map_or(0, |e| e.start() - all.end());
+            let id = String::from_utf8_lossy(id.as_bytes());
+            images += (size >= SMALL_IMAGE && used.contains(id.as_ref())) as usize;
+        }
+
+        let body = body(&text);
+        let mut words_all = Vec::new();
+        let mut tail = String::new();
+        // абзац — всё от конца прежнего до конца этого; поиск без захвата групп в разы быстрее
+        let mut from = 0;
+        for m in PARAGRAPH_END.find_iter(body) {
+            let piece = &body[from..m.start()];
+            from = m.end();
+            let p = fb2::unescape(&fb2::strip_tags(piece, " ")).into_owned();
+            let low = p.to_lowercase();
+            if LINK.is_match(&low) || SITE_NOISE.iter().any(|n| low.contains(n)) {
+                if low.contains("ознакомительн") {
+                    tail = low;
+                }
+                continue;
+            }
+            words_all.extend(words(&p));
+        }
+        let fragment = tail.contains("ознакомительн") && tail.contains("фрагмент");
+
         let word = |w: &String| w.bytes().fold(0xcbf29ce484222325, |h: u64, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-        let hashes: Vec<u64> = words.iter().map(word).collect();
+        let hashes: Vec<u64> = words_all.iter().map(word).collect();
         let mix = |four: &[u64]| {
             four.iter().fold(0u64, |h, x| {
                 let h = (h.rotate_left(23) ^ x).wrapping_mul(0x9E3779B97F4A7C15);
                 h ^ (h >> 29)
             })
         };
+
+        let info = DOC_INFO.captures(&text).and_then(|c| c.get(1)).map_or("", |m| m.as_str());
+        let doc_id = DOC_ID.captures(info).map_or(String::new(), |c| c[1].trim().to_string());
+        let version = DOC_VERSION.captures(info).and_then(|c| c[1].replace(',', ".").parse().ok()).unwrap_or(0.0);
+
         Variant {
-            images: BINARY.find_iter(raw).count(),
-            length: words.iter().map(|w| w.chars().count()).sum(),
+            images,
+            length: words_all.iter().map(|w| w.chars().count()).sum(),
             shingles: hashes.windows(4).map(mix).collect(),
+            fragment,
+            doc_id,
+            version,
+            quality: quality(&text, body, words_all.len()),
+            described: fb2::parse(raw).map_or(0, |b| described(&b)),
         }
     }
 
@@ -212,25 +273,128 @@ impl Variant {
         small > 0 && self.shingles.intersection(&other.shingles).count() * 2 >= small
     }
 
-    /// Лучше тот, где больше картинок, при равенстве — где больше текста.
-    /// Но текст короче 90 % другого считается неполным и полный не вытесняет.
-    pub fn better_than(&self, other: &Self) -> bool {
+    /// Чем этот вариант лучше другого. None — не лучше.
+    /// Порядок: не фрагмент; полный текст (короче 90 % — неполный); новее версия того же файла;
+    /// больше картинок; заметно лучше оформление; больше текста; лучше оформление; полнее описание.
+    pub fn better_reason(&self, other: &Self) -> Option<&'static str> {
+        use std::cmp::Ordering::*;
+        if self.fragment != other.fragment {
+            return (!self.fragment).then(|| t("полная книга, а не ознакомительный фрагмент", "the full book, not a preview"));
+        }
         let (short, long) = (self.length.min(other.length), self.length.max(other.length));
         if long > 0 && (short as f64 / long as f64) < 0.9 {
-            return self.length > other.length;
+            return (self.length > other.length).then(|| t("полнее текст", "more complete text"));
         }
-        (self.images, self.length) > (other.images, other.length)
+        if !self.doc_id.is_empty() && self.doc_id == other.doc_id && self.version != other.version {
+            return (self.version > other.version).then(|| t("новее версия файла", "newer file version"));
+        }
+        let steps: [(Ordering, &str); 5] = [
+            (self.images.cmp(&other.images), t("больше картинок", "more pictures")),
+            ((self.quality - other.quality >= 2).cmp(&(other.quality - self.quality >= 2)), t("лучше оформлен текст", "better formatted text")),
+            ((self.length * 50 > other.length * 51).cmp(&(other.length * 50 > self.length * 51)), t("больше текста", "more text")),
+            (self.quality.cmp(&other.quality), t("лучше оформлен текст", "better formatted text")),
+            (self.described.cmp(&other.described), t("полнее описание", "more complete description")),
+        ];
+        steps.into_iter().find(|(o, _)| *o != Equal).and_then(|(o, why)| (o == Greater).then_some(why))
     }
+
+    /// Этот текст заметно короче другого и не помечен как ознакомительный фрагмент:
+    /// скорее всего, это отдельная вещь внутри большой книги, например рассказ в сборнике с тем же названием.
+    /// Такой файл не считается повтором и не заменяется.
+    pub fn part_of(&self, other: &Self) -> bool {
+        !self.fragment && other.length > 0 && (self.length as f64 / other.length as f64) < 0.9
+    }
+
+    pub fn better_than(&self, other: &Self) -> bool {
+        self.better_reason(other).is_some()
+    }
+}
+
+/// Оформление текста в очках. Сноски и главы делает человек, который готовил книгу,
+/// а латинские буквы внутри русских слов и разорванные переносы остаются от плохого распознавания.
+fn quality(text: &str, body: &str, words: usize) -> i32 {
+    let mut score = 0;
+    score += 2 * NOTES.is_match(text) as i32;
+    score += (SECTION.find_iter(body).take(3).count() >= 3) as i32;
+    score += body.contains('ё') as i32;
+    score += (body.contains('—') && body.contains('«')) as i32;
+    let plain = fb2::strip_tags(body, " ");
+    let mut bad = 0;
+    for w in plain.split(|c: char| !c.is_alphabetic()) {
+        let cyr = w.chars().any(|c| ('а'..='я').contains(&c.to_lowercase().next().unwrap_or(c)));
+        let lat = w.chars().any(|c| c.is_ascii_alphabetic());
+        bad += (cyr && lat) as usize;
+    }
+    bad += plain.as_bytes().windows(3).filter(|w| w[1] == b'-' && w[2] == b' ' && w[0] >= 0x80).count(); // «пере- нос»
+    let per_thousand = if words > 0 { bad * 1000 / words } else { 0 };
+    score - match per_thousand {
+        0..=1 => 0,
+        2..=9 => 1,
+        _ => 3,
+    }
+}
+
+/// Полнота описания в очках.
+fn described(b: &Book) -> i32 {
+    let known = !matches!(genres::group(&b.genres), genres::NO_GENRE | genres::OTHER_GENRE);
+    [!b.annotation.is_empty(), b.has_cover, !b.series.is_empty(), !b.year.is_empty(), known, !b.publisher.is_empty()]
+        .iter()
+        .map(|x| *x as i32)
+        .sum()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn book(words: std::ops::Range<u32>, images: usize) -> Variant {
+    /// Книга из слов с номерами; head — описание, extra — что добавить в тело.
+    fn make(words: std::ops::Range<u32>, images: usize, head: &str, extra: &str) -> Variant {
         let p: String = words.map(|i| format!("<p>слово{i}</p>")).collect();
-        let pictures = "<binary id='1'>AAAA</binary>".repeat(images);
-        Variant::new(format!("<FictionBook><body>{p}</body>{pictures}</FictionBook>").as_bytes())
+        let big = "A".repeat(SMALL_IMAGE + 10);
+        let refs: String = (0..images).map(|i| format!("<image l:href='#i{i}'/>")).collect();
+        let pictures: String = (0..images).map(|i| format!("<binary id='i{i}'>{big}</binary>")).collect();
+        Variant::new(format!("<FictionBook><description>{head}</description><body>{refs}{p}{extra}</body>{pictures}</FictionBook>").as_bytes())
+    }
+
+    fn book(words: std::ops::Range<u32>, images: usize) -> Variant {
+        make(words, images, "", "")
+    }
+
+    #[test]
+    fn only_real_pictures() {
+        let small = Variant::new(b"<FictionBook><body><image l:href='#a'/><p>x</p></body><binary id='a'>AAAA</binary></FictionBook>");
+        let unused = Variant::new(format!("<FictionBook><body><p>x</p></body><binary id='a'>{}</binary></FictionBook>", "A".repeat(9000)).as_bytes());
+        assert_eq!((small.images, unused.images, book(0..10, 2).images), (0, 0, 2));
+    }
+
+    #[test]
+    fn site_inserts_do_not_count() {
+        let ads: String = (0..200).map(|i| format!("<p>Скачано с сайта flibusta, читайте также {i}</p>")).collect();
+        let (clean, noisy) = (book(0..1000, 0), make(0..1000, 0, "", &ads));
+        assert!(!noisy.better_than(&clean) && noisy.same_text(&clean));
+    }
+
+    #[test]
+    fn preview_never_wins() {
+        let preview = make(0..1000, 3, "", "<p>Конец ознакомительного фрагмента. Полную версию можно купить на ЛитРес.</p>");
+        let full = book(0..1000, 0);
+        assert!(full.better_than(&preview) && !preview.better_than(&full));
+    }
+
+    #[test]
+    fn newer_version_wins() {
+        let info = |v: &str| format!("<document-info><id>abc-1</id><version>{v}</version></document-info>");
+        let (old, new) = (make(0..1040, 0, &info("1.0"), ""), make(0..1000, 0, &info("2.1"), ""));
+        assert_eq!(new.better_reason(&old), Some(t("новее версия файла", "newer file version")));
+        assert!(!old.better_than(&new));
+    }
+
+    #[test]
+    fn quality_and_description_decide_ties() {
+        let notes = make(0..1000, 0, "", "</body><body name='notes'><section><p>сноска</p></section>");
+        assert!(notes.better_than(&book(0..1000, 0)));
+        let described = make(0..1000, 0, "<title-info><annotation><p>о книге</p></annotation><sequence name='Цикл'/></title-info>", "");
+        assert!(described.better_than(&book(0..1000, 0)) && !book(0..1000, 0).better_than(&described));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Снимок окна для проверки без мышки:
 //! --shot файл.bmp [--tab sort|favorites] [--query слова] [--genre жанр] [--series серия] [--look dark|light|usual] [--accent amber]
 //! [--start] начать сортировку, [--dry] пробный прогон, [--stop-after секунд] остановить, [--wait секунд] ждать до снимка,
-//! [--lang en] язык, [--help-page] открыть справку, [--mark строк] выбрать несколько книг, [--edit] открыть «Исправить», [--new-genre название], [--right x,y] и щёлкнуть правой кнопкой, [--sift] открыть разбор «Прочего», [--adult] собрать «18+», [--carry] и перенести книги, [--hide] скрыть «18+», [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
+//! [--lang en] язык, [--help-page] открыть справку, [--mark строк] выбрать несколько книг, [--edit] открыть «Исправить», [--new-genre название], [--right x,y] и щёлкнуть правой кнопкой, [--sift] открыть разбор «Прочего», [--adult] собрать «18+», [--dupes] убрать повторы, [--carry] и перенести книги, [--hide] скрыть «18+», [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
 
 use fb2sorter::lang::t;
 use crate::colors::Colors;
@@ -53,7 +53,7 @@ impl Window {
             self.help.show_topic(ctx, t("Поиск", "Search"));
         }
         self.edit_shot = args.iter().any(|a| a == "--edit");
-        self.sift_shot = args.iter().any(|a| a == "--sift" || a == "--adult");
+        self.sift_shot = args.iter().any(|a| a == "--sift" || a == "--adult" || a == "--dupes");
         if args.iter().any(|a| a == "--hide") {
             self.hide_adult(true);
         }
@@ -109,7 +109,11 @@ impl Window {
             }
         }
         if !busy && ready && std::mem::take(&mut self.sift_shot) {
-            if std::env::args().any(|a| a == "--adult") {
+            if std::env::args().any(|a| a == "--dupes") {
+                let (dialog, ask) = crate::sift::Sift::new_dupes();
+                self.sift = Some(dialog);
+                self.send(ask);
+            } else if std::env::args().any(|a| a == "--adult") {
                 let (dialog, ask) = crate::sift::Sift::new_adult();
                 self.sift = Some(dialog);
                 self.send(ask);

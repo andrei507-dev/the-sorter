@@ -5,6 +5,7 @@ use crate::sort_tab::eta;
 use crate::worker::Ask;
 use eframe::egui::{self, Align, Label, RichText, ScrollArea};
 use fb2sorter::adult::{self, Found, Sign};
+use fb2sorter::dupes;
 use fb2sorter::genres::shown;
 use fb2sorter::lang::t;
 use fb2sorter::sift::{Done, Plan};
@@ -17,6 +18,7 @@ use std::time::Instant;
 enum Step {
     Looking,
     Plan(Arc<Plan>),
+    Dupes(Arc<dupes::Plan>),
     Pick(Pick),
     Moving,
     Done(Done),
@@ -95,6 +97,7 @@ impl Pick {
 
 pub struct Sift {
     adult: bool, // собираем «18+», а не разбираем раздел
+    dupes: bool, // убираем повторы
     section: String,
     started: Instant,
     step: Step,
@@ -114,7 +117,7 @@ impl Sift {
     /// Окошко и вопрос потоку: посмотреть книги раздела.
     pub fn new(section: &str) -> (Self, Ask) {
         let stop = Arc::new(AtomicBool::new(false));
-        let s = Sift { adult: false, section: section.to_string(), started: Instant::now(), step: Step::Looking, progress: (0, 0), stop: stop.clone() };
+        let s = Sift { adult: false, dupes: false, section: section.to_string(), started: Instant::now(), step: Step::Looking, progress: (0, 0), stop: stop.clone() };
         (s, Ask::Sift(section.to_string(), stop))
     }
 
@@ -123,6 +126,17 @@ impl Sift {
         let (s, _) = Self::new("");
         let ask = Ask::FindAdult(s.stop.clone());
         (Sift { adult: true, ..s }, ask)
+    }
+
+    /// Повторы: просмотреть всю библиотеку.
+    pub fn new_dupes() -> (Self, Ask) {
+        let (s, _) = Self::new("");
+        let ask = Ask::FindDupes(s.stop.clone());
+        (Sift { dupes: true, ..s }, ask)
+    }
+
+    pub fn found_dupes(&mut self, plan: dupes::Plan) {
+        self.step = Step::Dupes(Arc::new(plan));
     }
 
     pub fn found(&mut self, s: adult::Search) {
@@ -145,6 +159,7 @@ impl Sift {
     pub fn start(&mut self) -> Option<Ask> {
         let (total, ask) = match &self.step {
             Step::Plan(plan) => (plan.moves.len(), Ask::Carry(plan.clone(), self.stop.clone())),
+            Step::Dupes(plan) => (plan.dupes.len(), Ask::CarryDupes(plan.clone(), self.stop.clone())),
             Step::Pick(p) => {
                 let mut plan = Plan::default();
                 let mut keep = Vec::new();
@@ -188,14 +203,16 @@ impl Sift {
         // у каждого шага своё окошко, иначе после длинного списка остаётся пустое место
         let part = match self.step {
             Step::Looking => 0,
-            Step::Plan(_) | Step::Pick(_) => 1,
+            Step::Plan(_) | Step::Pick(_) | Step::Dupes(_) => 1,
             Step::Moving => 2,
             _ => 3,
         };
         let shown_at = egui::Modal::new(egui::Id::unique(("sift", part))).show(ctx, |ui| {
             let wide = matches!(self.step, Step::Pick(_));
             ui.set_width(if wide { (ctx.content_rect().width() - 80.0).clamp(500.0, 1000.0) } else { 500.0 });
-            let title = if self.adult { t("Собрать 18+", "Collect 18+").to_string() } else { tr!("Разобрать «{}»", "Sort out “{}”", shown(&self.section)) };
+            let title = if self.dupes {
+                t("Убрать повторы", "Remove duplicates").to_string()
+            } else if self.adult { t("Собрать 18+", "Collect 18+").to_string() } else { tr!("Разобрать «{}»", "Sort out “{}”", shown(&self.section)) };
             ui.heading(title);
             ui.add_space(8.0);
             let note = |ui: &mut egui::Ui, s: &str| ui.add(Label::new(RichText::new(s).weak()).wrap());
@@ -205,8 +222,13 @@ impl Sift {
                     let text = match (moving, stopping) {
                         (true, true) => t("Останавливаю после текущей книги…", "Stopping after the current book…").to_string(),
                         (true, _) if total > 0 && done >= total => t("Обновляю списки серий…", "Updating the series lists…").to_string(),
+                        (true, _) if self.dupes => tr!("Убираю лишние файлы: {done} из {total}", "Putting aside extra files: {done} of {total}"),
                         (true, _) => tr!("Переношу книги: {done} из {total}", "Moving books: {done} of {total}"),
                         (_, true) => t("Останавливаю…", "Stopping…").to_string(),
+                        _ if self.dupes => {
+                            let left = if total > 0 { eta(self.started.elapsed().as_secs_f64(), done as u64, total as u64) } else { String::new() };
+                            tr!("Сравниваю книги с одинаковыми названиями: {done} из {total}{left}", "Comparing books with the same title: {done} of {total}{left}")
+                        }
                         _ if self.adult => {
                             let left = if total > 0 { eta(self.started.elapsed().as_secs_f64(), done as u64, total as u64) } else { String::new() };
                             tr!("Просматриваю книги: {done} из {total}{left}", "Looking through the books: {done} of {total}{left}")
@@ -231,6 +253,40 @@ impl Sift {
                     ui.add_space(6.0);
                     note(ui, t("Книги переедут в папку «18+», сами файлы не изменятся. Книги без галочки останутся на месте, и больше программа их не предложит.", "The books move to the “18+” folder, the files themselves do not change. Unticked books stay where they are, and the program will not suggest them again."));
                     if let Some(b) = blocked {
+                        ui.add(Label::new(b).wrap());
+                    }
+                }
+                Step::Dupes(plan) if plan.dupes.is_empty() => {
+                    ui.label(t("Повторов не нашлось.", "No duplicates were found."));
+                }
+                Step::Dupes(plan) => {
+                    ui.add(Label::new(tr!(
+                        "У {} книг нашлись повторы: то же издание с тем же текстом в нескольких файлах. Лишних файлов: {}.",
+                        "{} books have duplicates: the same edition with the same text in several files. Extra files: {}.",
+                        plan.books, plan.dupes.len()
+                    )).wrap());
+                    ui.add_space(6.0);
+                    let mut why: Vec<(&str, usize)> = Vec::new();
+                    for d in &plan.dupes {
+                        let w = if d.why.is_empty() { t("файлы одинаковы", "the files are the same") } else { d.why };
+                        match why.iter_mut().find(|x| x.0 == w) {
+                            Some(x) => x.1 += 1,
+                            None => why.push((w, 1)),
+                        }
+                    }
+                    why.sort_by_key(|x| std::cmp::Reverse(x.1));
+                    ui.label(t("Чем оставленный вариант лучше:", "Why the kept copy is better:"));
+                    egui::Grid::new("dupes").num_columns(2).spacing([32.0, 4.0]).show(ui, |ui| {
+                        for (w, n) in why {
+                            ui.label(w);
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| ui.label(n.to_string()));
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(6.0);
+                    note(ui, t("Лишние файлы уйдут в папку «_Заменённые» в библиотеке, оттуда их можно вернуть или удалить. Книги, которые вы исправляли, остаются всегда. «Избранное» перейдёт к оставленному варианту. Список, что куда ушло, сохранится в папке библиотеки.", "Extra files go to the “_Заменённые” folder in the library, where you can bring them back or delete them. Books you edited always stay. Favorites move to the kept copy. A list of what went where is saved in the library folder."));
+                    if let Some(b) = blocked {
+                        ui.add_space(4.0);
                         ui.add(Label::new(b).wrap());
                     }
                 }
@@ -263,7 +319,11 @@ impl Sift {
                     }
                 }
                 Step::Done(d) => {
-                    ui.label(tr!("Готово. Перенесено книг: {}", "Done. Books moved: {}", d.moved));
+                    if self.dupes {
+                        ui.label(tr!("Готово. Убрано лишних файлов: {}", "Done. Extra files put aside: {}", d.moved));
+                    } else {
+                        ui.label(tr!("Готово. Перенесено книг: {}", "Done. Books moved: {}", d.moved));
+                    }
                     if self.adult {
                         ui.add_space(4.0);
                         note(ui, t("Чтобы этих книг не было видно в программе, откройте «Вид» и включите «Скрыть 18+».", "To keep these books out of sight in the program, open “View” and turn on “Hide 18+”."));
@@ -284,6 +344,14 @@ impl Sift {
                 Step::Moving => {
                     if ui.button(t("Остановить", "Stop")).clicked() {
                         self.halt();
+                    }
+                }
+                Step::Dupes(plan) if !plan.dupes.is_empty() => {
+                    if ui.button(t("Отмена", "Cancel")).clicked() {
+                        act = Some(Act::Close);
+                    }
+                    if ui.add_enabled(blocked.is_none(), look.main_button(&tr!("Убрать: {}", "Put aside: {}", plan.dupes.len()))).clicked() {
+                        start = true;
                     }
                 }
                 Step::Looking if self.adult => {
@@ -327,7 +395,7 @@ impl Sift {
             return self.start().map(Act::Ask);
         }
         // долгий просмотр и снятые галочки не должны пропасть от случайного щелчка мимо окошка
-        let long = self.adult && matches!(self.step, Step::Looking | Step::Pick(_));
+        let long = (self.adult || self.dupes) && matches!(self.step, Step::Looking | Step::Pick(_) | Step::Dupes(_));
         if act.is_none() && !self.moving() && !long && shown_at.should_close() {
             act = Some(Act::Close);
         }

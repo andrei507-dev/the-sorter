@@ -154,7 +154,7 @@ fn one(ix: &mut Index, path: &str, section: &str) -> Result<(String, String)> {
 }
 
 /// Списки серий и пустые папки. Неудача здесь книгам не вредит.
-fn tidy(root: &Path, left: HashSet<(PathBuf, String)>, came: BTreeSet<(PathBuf, String)>) {
+pub(crate) fn tidy(root: &Path, left: HashSet<(PathBuf, String)>, came: BTreeSet<(PathBuf, String)>) {
     let came: Vec<_> = came.into_iter().collect();
     let dirs: Vec<_> = came.chunk_by(|a, b| a.0 == b.0).collect();
     dirs.par_iter().for_each(|d| {
