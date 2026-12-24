@@ -403,7 +403,7 @@ pub fn apply(ix: &mut Index, path: &str, change: &Change) -> Result<String> {
     if let Some(s) = &mut change.section {
         *s = genres::find_or_new(s)?.to_string(); // новый жанр появляется вместе с первой книгой
     }
-    let raw = std::fs::read(ix.library().join(path))?;
+    let raw = with_description(std::fs::read(ix.library().join(path))?, names::stem(path));
     let new = patch(&raw, &change)?;
     let (Some(old_book), Some(new_book)) = (fb2::parse(&raw), fb2::parse(&new)) else {
         return fail("у книги нет описания, исправить его нельзя", "the book has no description to edit");
@@ -420,6 +420,35 @@ pub fn apply(ix: &mut Index, path: &str, change: &Change) -> Result<String> {
     };
     edit.change = change.over(edit.change);
     store(ix, path, &dest, &raw, &new, Some(&edit))
+}
+
+/// Книга, которую можно исправить. Если описание стоит за картинками, картинки уходят в конец файла.
+/// Если описания нет совсем, появляется пустое: только название файла и язык.
+/// Дальше таким файл и считается «прежним»: к нему возвращает «Вернуть как было».
+fn with_description(raw: Vec<u8>, stem: &str) -> Vec<u8> {
+    if info(&raw).is_some() {
+        return raw;
+    }
+    if let Some(moved) = fb2::binaries_last(&raw) {
+        return moved;
+    }
+    if fb2::has_title_info(&raw) {
+        return raw; // описание есть, но прочитать его не получилось: не трогаем
+    }
+    // описание без title-info: дописываем title-info в него; описания нет — ставим его первым в книге
+    static DESC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s-u)<((?:\w+:)?)description\b[^>]*>").unwrap());
+    static OPEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s-u)<((?:\w+:)?)FictionBook\b[^>]*>").unwrap());
+    let (inside, c) = match DESC.captures(&raw) {
+        Some(c) => (true, c),
+        None => match OPEN.captures(&raw) {
+            Some(c) => (false, c),
+            None => return raw,
+        },
+    };
+    let (at, tag) = (c.get(0).map_or(0, |m| m.end()), String::from_utf8_lossy(&c[1]).into_owned());
+    let info = format!("<{tag}title-info><{tag}book-title>{}</{tag}book-title><{tag}lang>ru</{tag}lang></{tag}title-info>", escape(stem));
+    let new = if inside { info } else { format!("<{tag}description>{info}</{tag}description>") };
+    splice(&raw, at..at, new.as_bytes())
 }
 
 /// Возвращает книгу такой, какой она была до исправлений, и на прежнее место.
@@ -529,6 +558,25 @@ mod tests {
              <sequence name=\"Цикл\" number=\"1\"/></title-info></description><body>{text}</body></FictionBook>"
         );
         encoding_rs::WINDOWS_1251.encode(&s).0.into_owned()
+    }
+
+    #[test]
+    fn description_behind_pictures_or_missing() {
+        let pic = format!("<binary id=\"a.jpg\" content-type=\"image/jpeg\">{}</binary>", "A".repeat(fb2::HEAD_LIMIT));
+        let desc = "<description><title-info><genre>sf</genre><author><first-name>Иван</first-name><last-name>Петров</last-name></author><book-title>Книга</book-title><lang>ru</lang></title-info></description>";
+        let late = format!("<?xml version=\"1.0\" encoding=\"utf-8\"?><FictionBook>{pic}{desc}<body><p>Текст</p></body></FictionBook>");
+        assert!(fb2::parse(late.as_bytes()).is_none());
+        let fixed = with_description(late.clone().into_bytes(), "x");
+        assert_eq!(fixed.len(), late.len());
+        assert_eq!(fb2::parse(&fixed).unwrap().title, "Книга");
+        assert!(String::from_utf8(fixed).unwrap().ends_with("</binary></FictionBook>"));
+
+        let none = "<?xml version=\"1.0\" encoding=\"utf-8\"?><FictionBook><body><p>Текст</p></body></FictionBook>";
+        let made = with_description(none.as_bytes().to_vec(), "Том 1");
+        assert_eq!(fb2::parse(&made).unwrap().title, "Том 1");
+        let change = Change { author: Some("Якан Вараu".into()), title: Some("Как стать тёмным владыкой".into()), year: Some("2016".into()), ..Default::default() };
+        let done = fb2::parse(&patch(&made, &change).unwrap()).unwrap();
+        assert_eq!((done.authors[0].as_str(), done.title.as_str(), done.year.as_str()), ("Якан Вараu", "Как стать тёмным владыкой", "2016"));
     }
 
     fn as_utf8(raw: &[u8]) -> Vec<u8> {

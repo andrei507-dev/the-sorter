@@ -83,6 +83,7 @@ struct Ready {
     verdict: Verdict,
     source: Option<SourceFile>,
     unsure: bool, // кодировку узнать не удалось
+    recoded: bool, // книга переведена в utf-8
 }
 
 /// Каким был файл до перевода в utf-8. По нему узнаются книги, которые попали в библиотеку ещё в старой кодировке.
@@ -99,7 +100,8 @@ impl SourceFile {
 }
 
 /// Книга такой, какой она ляжет в библиотеку: в utf-8, если кодировка понятна.
-fn read_as_utf8(item: &Item) -> io::Result<(Vec<u8>, Option<SourceFile>, bool)> {
+/// Возвращает (книга, каким был файл, если его меняли, кодировка не распознана, переведена в utf-8).
+fn read_as_utf8(item: &Item) -> io::Result<(Vec<u8>, Option<SourceFile>, bool, bool)> {
     let raw = item.read()?;
     Ok(match utf8::recode(&raw) {
         Recoded::Already => (raw, None, false),
@@ -107,6 +109,17 @@ fn read_as_utf8(item: &Item) -> io::Result<(Vec<u8>, Option<SourceFile>, bool)> 
         Recoded::Done(new) => {
             let was = SourceFile { size: raw.len() as u64, digest: Sha1::digest(&raw).into() };
             (new, Some(was), false)
+        }
+    })
+    .map(|(data, source, unsure)| {
+        let recoded = source.is_some();
+        match fb2::binaries_last(&data) {
+            // картинки перед описанием уходят в конец файла, иначе описание не найти
+            Some(new) => {
+                let was = source.unwrap_or_else(|| SourceFile { size: data.len() as u64, digest: Sha1::digest(&data).into() });
+                (new, Some(was), unsure, recoded)
+            }
+            None => (data, source, unsure, recoded),
         }
     })
 }
@@ -119,7 +132,7 @@ enum Verdict {
 
 /// adult: в библиотеке есть раздел «18+», и новые такие книги идут туда.
 fn prepare(item: Item, opt: &Options, adult: bool) -> Prepared {
-    let result = read_as_utf8(&item).map(|(data, source, unsure)| {
+    let result = read_as_utf8(&item).map(|(data, source, unsure, recoded)| {
         let book = fb2::parse(&data);
         let mut section = names::section_of(book.as_ref());
         if adult && book.as_ref().is_some_and(|b| adult::check(section, b, &data)) {
@@ -132,7 +145,7 @@ fn prepare(item: Item, opt: &Options, adult: bool) -> Prepared {
         } else {
             Verdict::Take(Sha1::digest(&data).into())
         };
-        Ready { data, book, section, verdict, source, unsure }
+        Ready { data, book, section, verdict, source, unsure, recoded }
     });
     Prepared { item: item.detached(), result }
 }
@@ -627,7 +640,7 @@ fn handle(lib: &mut Library, report: &mut Option<Report>, item: &Item, r: Ready)
             let dest = dest.to_string_lossy().into_owned();
             let mut status = status.to_string();
             if lib.stats.copied + lib.stats.replaced > written {
-                if r.source.is_some() {
+                if r.recoded {
                     lib.stats.recoded += 1;
                     status += t("; переведена в utf-8", "; converted to utf-8");
                 } else if r.unsure {

@@ -199,6 +199,45 @@ pub(crate) fn head(raw: &[u8]) -> &[u8] {
     head.iter().rposition(|b| *b == b'<').map_or(head, |i| &head[..i])
 }
 
+/// Есть ли в файле описание хоть где-нибудь.
+pub fn has_title_info(raw: &[u8]) -> bool {
+    use regex::bytes::Regex as Bytes;
+    static INFO_START: LazyLock<Bytes> = LazyLock::new(|| Bytes::new(r"(?-u)<(?:\w+:)?title-info\b").unwrap());
+    INFO_START.is_match(raw)
+}
+
+/// Картинки в начале файла. В некоторых книгах они стоят перед описанием, и тогда описание
+/// оказывается дальше начала файла, где его ищут. По правилам fb2 картинкам место в конце:
+/// переносим их туда, больше в файле ничего не меняется. None — переносить нечего или не нужно.
+pub fn binaries_last(raw: &[u8]) -> Option<Vec<u8>> {
+    use regex::bytes::Regex as Bytes;
+    static INFO_START: LazyLock<Bytes> = LazyLock::new(|| Bytes::new(r"(?-u)<(?:\w+:)?title-info\b").unwrap());
+    static BINARY: LazyLock<Bytes> = LazyLock::new(|| Bytes::new(r"(?s-u)<(?:\w+:)?binary\b[^>]*>.*?</(?:\w+:)?binary>\s*").unwrap());
+    static END: LazyLock<Bytes> = LazyLock::new(|| Bytes::new(r"(?-u)</(?:\w+:)?FictionBook\s*>").unwrap());
+    let info = INFO_START.find(raw)?.start();
+    if info < HEAD_LIMIT / 2 {
+        return None; // описание и так в начале
+    }
+    let moved: Vec<_> = BINARY.find_iter(&raw[..info]).map(|m| m.range()).collect();
+    if moved.is_empty() {
+        return None;
+    }
+    let end = END.find_iter(raw).last()?.start();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut at = 0;
+    for r in &moved {
+        out.extend_from_slice(&raw[at..r.start]);
+        at = r.end;
+    }
+    out.extend_from_slice(&raw[at..end]);
+    for r in &moved {
+        out.extend_from_slice(&raw[r.clone()]);
+    }
+    out.extend_from_slice(&raw[end..]);
+    let found = INFO_START.find(&out)?.start();
+    (out.len() == raw.len() && found < HEAD_LIMIT / 2).then_some(out)
+}
+
 /// Аннотация по абзацам, каждый с новой строки.
 pub(crate) fn annotation_lines(raw: &[u8]) -> String {
     static BREAK: LazyLock<Regex> = LazyLock::new(|| re(r"</(?:\w+:)?(?:p|v|subtitle|text-author)>|<(?:\w+:)?(?:empty-line|br)\b[^>]*>"));
