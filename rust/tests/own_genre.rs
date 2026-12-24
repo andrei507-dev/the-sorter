@@ -57,7 +57,8 @@ fn own_genre_lives_with_its_books() {
 
     let mut ix = Index::open(&lib).unwrap();
     assert_eq!(edit::undo(&mut ix, &new).unwrap(), home(1));
-    assert_eq!(std::fs::read(lib.join(home(1))).unwrap(), std::fs::read(src.join("1.fb2")).unwrap());
+    let source = fb2::decode(&std::fs::read(src.join("1.fb2")).unwrap());
+    assert_eq!(std::fs::read_to_string(lib.join(home(1))).unwrap(), source.replace("windows-1251", "utf-8")); // в библиотеке книги лежат в utf-8
     ix.load_genres().unwrap();
     assert!(!genres::all().contains(&name)); // книг не осталось, жанра тоже
     drop(ix);

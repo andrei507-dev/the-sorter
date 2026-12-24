@@ -526,6 +526,9 @@ impl SortTab {
         if !stats.swaps.is_empty() {
             log += &tr!("{} лучшим вариантом:\n{}\n", "{} with a better version:\n{}\n", pick(t("Были бы заменены", "Would be replaced"), t("Заменены", "Replaced")), first(&stats.swaps));
         }
+        if !stats.odd_encoding.is_empty() {
+            log += &tr!("Кодировка не распознана, книги оставлены как есть:\n{}\n", "Encoding not recognized, books left as they are:\n{}\n", first(&stats.odd_encoding));
+        }
         if !stats.error_list.is_empty() {
             log += &tr!("Не удалось обработать:\n{}\n", "Could not process:\n{}\n", first(&stats.error_list));
         }

@@ -531,6 +531,10 @@ mod tests {
         encoding_rs::WINDOWS_1251.encode(&s).0.into_owned()
     }
 
+    fn as_utf8(raw: &[u8]) -> Vec<u8> {
+        fb2::decode(raw).replace("windows-1251", "utf-8").into_bytes()
+    }
+
     fn change(year: &str, section: &str) -> Change {
         let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
         Change { year: some(year), section: some(section), ..Default::default() }
@@ -729,7 +733,7 @@ mod tests {
         let mut ix = open();
 
         assert_eq!(undo(&mut ix, &new).unwrap(), home);
-        assert_eq!(std::fs::read(lib.join(home)).unwrap(), better);
+        assert_eq!(std::fs::read(lib.join(home)).unwrap(), as_utf8(&better)); // в библиотеке книги лежат в utf-8
         assert!(!lib.join("Проза").exists());
         assert_eq!(ix.favorites().unwrap()[0].path, home);
         assert!(ix.edited().unwrap().is_empty());

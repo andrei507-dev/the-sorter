@@ -13,6 +13,8 @@ It was made for books in Russian, so the folders in the library have Russian nam
 # The main rule
 The program only reads the source archives and folders. It never changes or deletes anything in them, and the library gets copies.
 
+Books in old encodings (windows-1251, koi8-r and others) are converted to utf-8 when they are added. The text itself does not change. If the encoding cannot be recognized reliably, the book is stored as is and its name goes to the log. Books that are already in the library keep their encoding.
+
 You can keep this help open next to the program. Open it with the “Help” button or the F1 key.
 
 === Sorting

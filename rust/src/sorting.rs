@@ -7,6 +7,7 @@ use crate::fb2::{self, Book};
 use crate::index::{self, Index};
 use crate::report::Report;
 use crate::source::{Item, Source};
+use crate::utf8::{self, Recoded};
 use crate::{adult, genres, names, text};
 use rayon::prelude::*;
 use sha1::{Digest, Sha1};
@@ -40,6 +41,8 @@ pub struct Stats {
     pub bytes_skipped: u64,
     pub error_list: Vec<String>,
     pub swaps: Vec<String>,
+    pub recoded: usize,           // книг переведено в utf-8
+    pub odd_encoding: Vec<String>, // книги, кодировку которых узнать не удалось: они лежат как были
 }
 
 impl std::fmt::Display for Stats {
@@ -54,6 +57,8 @@ impl std::fmt::Display for Stats {
             (t("такое издание уже есть", "same edition already present"), self.same_edition),
             (t("дубликатов", "duplicates"), self.duplicates),
             (t("без описания", "without description"), self.no_description),
+            (t("переведено в utf-8", "converted to utf-8"), self.recoded),
+            (t("кодировка не распознана", "encoding not recognized"), self.odd_encoding.len()),
             (t("ошибок", "errors"), self.errors),
             (t("файлов серий", "series files"), self.series_files),
         ];
@@ -76,6 +81,34 @@ struct Ready {
     book: Option<Book>,
     section: &'static str,
     verdict: Verdict,
+    source: Option<SourceFile>,
+    unsure: bool, // кодировку узнать не удалось
+}
+
+/// Каким был файл до перевода в utf-8. По нему узнаются книги, которые попали в библиотеку ещё в старой кодировке.
+#[derive(Clone, Copy)]
+struct SourceFile {
+    size: u64,
+    digest: [u8; 20],
+}
+
+impl SourceFile {
+    fn is(&self, raw: &[u8]) -> bool {
+        self.size == raw.len() as u64 && self.digest == <[u8; 20]>::from(Sha1::digest(raw))
+    }
+}
+
+/// Книга такой, какой она ляжет в библиотеку: в utf-8, если кодировка понятна.
+fn read_as_utf8(item: &Item) -> io::Result<(Vec<u8>, Option<SourceFile>, bool)> {
+    let raw = item.read()?;
+    Ok(match utf8::recode(&raw) {
+        Recoded::Already => (raw, None, false),
+        Recoded::Unsure => (raw, None, true),
+        Recoded::Done(new) => {
+            let was = SourceFile { size: raw.len() as u64, digest: Sha1::digest(&raw).into() };
+            (new, Some(was), false)
+        }
+    })
 }
 
 enum Verdict {
@@ -86,7 +119,7 @@ enum Verdict {
 
 /// adult: в библиотеке есть раздел «18+», и новые такие книги идут туда.
 fn prepare(item: Item, opt: &Options, adult: bool) -> Prepared {
-    let result = item.read().map(|data| {
+    let result = read_as_utf8(&item).map(|(data, source, unsure)| {
         let book = fb2::parse(&data);
         let mut section = names::section_of(book.as_ref());
         if adult && book.as_ref().is_some_and(|b| adult::check(section, b, &data)) {
@@ -99,7 +132,7 @@ fn prepare(item: Item, opt: &Options, adult: bool) -> Prepared {
         } else {
             Verdict::Take(Sha1::digest(&data).into())
         };
-        Ready { data, book, section, verdict }
+        Ready { data, book, section, verdict, source, unsure }
     });
     Prepared { item: item.detached(), result }
 }
@@ -223,13 +256,14 @@ impl Library<'_> {
         book: Option<&Book>,
         section: &str,
         digest: [u8; 20],
+        source: Option<SourceFile>,
     ) -> io::Result<(&'static str, PathBuf)> {
         if let Some(path) = self.seen.get(&digest) {
             self.stats.duplicates += 1;
             return Ok((t("дубликат", "duplicate"), path.clone()));
         }
         // исходник книги, которую вы исправили: в библиотеке лежит её исправленный вариант
-        if let Some((path, _)) = self.edits.iter().find(|(_, e)| e.digest == digest) {
+        if let Some((path, _)) = self.edits.iter().find(|(_, e)| e.digest == digest || source.is_some_and(|s| e.digest == s.digest)) {
             let path = path.clone();
             self.stats.already += 1;
             self.seen.insert(digest, path.clone());
@@ -237,7 +271,7 @@ impl Library<'_> {
         }
         let root = self.root;
         let read = |k: &Known| match &k.item {
-            Some(i) => i.read(),
+            Some(i) => read_as_utf8(i).map(|(data, ..)| data), // пробный прогон: книга ещё не записана
             None => std::fs::read(root.join(&k.path)),
         };
         let titled = book.filter(|b| !b.title.is_empty());
@@ -245,8 +279,10 @@ impl Library<'_> {
         let twins = catalog_key.as_ref().and_then(|k| self.catalog.get(k)).map_or(&[][..], |v| v);
         let had_twins = !twins.is_empty();
 
-        // 1. ровно этот файл уже есть
-        let same = twins.iter().find(|k| k.size == data.len() as u64 && read(k).is_ok_and(|d| d == data));
+        // 1. ровно этот файл уже есть, в utf-8 или в прежней кодировке
+        let size_fits = |n: u64| n == data.len() as u64 || source.is_some_and(|s| n == s.size);
+        let is_same = |d: &[u8]| d == data || source.is_some_and(|s| s.is(d));
+        let same = twins.iter().find(|k| size_fits(k.size) && read(k).is_ok_and(|d| is_same(&d)));
         if let (Some(path), Some(b)) = (same.map(|k| k.path.clone()), book) {
             self.stats.already += 1;
             self.seen.insert(digest, path.clone());
@@ -317,7 +353,7 @@ impl Library<'_> {
         let base = names::target_path(section, book, &item.name);
         let mut dest = base.clone();
         if self.taken(&dest) {
-            if std::fs::read(root.join(&dest)).is_ok_and(|d| d == data) {
+            if std::fs::read(root.join(&dest)).is_ok_and(|d| is_same(&d)) {
                 self.stats.already += 1;
                 self.seen.insert(digest, dest.clone());
                 return Ok((t("уже в библиотеке", "already in the library"), dest));
@@ -586,9 +622,20 @@ fn handle(lib: &mut Library, report: &mut Option<Report>, item: &Item, r: Ready)
             (tr!("пропущено: {reason}", "skipped: {reason}"), String::new(), String::new())
         }
         Verdict::Take(digest) => {
-            let (status, dest) = lib.place(item, &r.data, r.book.as_ref(), r.section, digest)?;
+            let written = lib.stats.copied + lib.stats.replaced;
+            let (status, dest) = lib.place(item, &r.data, r.book.as_ref(), r.section, digest, r.source)?;
             let dest = dest.to_string_lossy().into_owned();
-            (status.to_string(), genres::shown(dest.split(['\\', '/']).next().unwrap_or("")).to_string(), dest)
+            let mut status = status.to_string();
+            if lib.stats.copied + lib.stats.replaced > written {
+                if r.source.is_some() {
+                    lib.stats.recoded += 1;
+                    status += t("; переведена в utf-8", "; converted to utf-8");
+                } else if r.unsure {
+                    lib.stats.odd_encoding.push(dest.clone());
+                    status += t("; кодировка не распознана, оставлена как есть", "; encoding not recognized, left as is");
+                }
+            }
+            (status, genres::shown(dest.split(['\\', '/']).next().unwrap_or("")).to_string(), dest)
         }
     };
     if let Some(w) = report {

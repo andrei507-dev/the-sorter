@@ -17,3 +17,4 @@ pub mod sift;
 pub mod sorting;
 pub mod source;
 pub mod text;
+pub mod utf8;

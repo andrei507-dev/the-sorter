@@ -79,6 +79,7 @@ fn sort(args: Vec<OsString>) -> index::Result<()> {
     let (all, copied, skipped) = (stats.bytes_total as i64, stats.bytes_copied, stats.bytes_skipped as i64);
     println!("Размер книг: всего {}, легло в библиотеку {}, пропущено {}", mb(all), mb(copied), mb(skipped));
     stats.swaps.iter().for_each(|s| println!("Заменено: {s}"));
+    stats.odd_encoding.iter().for_each(|s| println!("Кодировка не распознана: {s}"));
     stats.error_list.iter().for_each(|s| println!("Ошибка: {s}"));
     if let Some(r) = report {
         println!("Отчёт: {}", r.display());
