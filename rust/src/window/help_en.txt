@@ -74,6 +74,7 @@ For example: Фантастика \ А \ Азимов Айзек \ Основа�
 - No genre, the folder “Без жанра”: the book does not name a genre.
 - Other, the folder “Прочее”: the genre is given, but it does not tell what the book is about. If many books have piled up there, press “Sort out…”: see the Search section.
 - No description, the folder “_Без описания”: the file has no information about the book, so its file name is kept.
+- Encoding not recognized, the folder “_Кодировка не распознана”: the program could not tell how the text is encoded and left it as is. The book most likely cannot be read. Its file name is kept.
 
 # Series
 If an author's folder has two or more books of one series, a file called “Серия name.txt” appears there: the books in order, with years and short annotations. It is updated when you add new books of that series.
@@ -248,6 +249,7 @@ At the very bottom of the “View” menu you choose where “Search the web” 
 
 # On a Mac
 There is a Mac version of the program, for Apple processors (M1 and newer), macOS 11 or newer. It works the same way, except that “Show in folder” opens Finder and the settings are kept in the user folder: Library/Application Support/Сортировщик.
+On a Mac the menus are in the bar at the top of the screen, next to the Apple: “Sorter” (about and quit), “Go” (the tabs, ⌘1, ⌘2, ⌘3), “View”, “Window” and “Help”. “View” has the same items as the “View” button on Windows. The tabs stay in the window too.
 The program is not signed with Apple, so after downloading the Mac refuses to open it. Run this once in Terminal:
 xattr -cr /Applications/Сортировщик.app
 (or the path where you put it). Another way: right-click the program, choose “Open” and confirm.

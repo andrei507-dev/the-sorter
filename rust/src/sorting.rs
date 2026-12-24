@@ -134,8 +134,8 @@ enum Verdict {
 fn prepare(item: Item, opt: &Options, adult: bool) -> Prepared {
     let result = read_as_utf8(&item).map(|(data, source, unsure, recoded)| {
         let book = fb2::parse(&data);
-        let mut section = names::section_of(book.as_ref());
-        if adult && book.as_ref().is_some_and(|b| adult::check(section, b, &data)) {
+        let mut section = if unsure { names::BAD_ENCODING } else { names::section_of(book.as_ref()) };
+        if !unsure && adult && book.as_ref().is_some_and(|b| adult::check(section, b, &data)) {
             section = adult::SECTION;
         }
         let verdict = if opt.sections.as_ref().is_some_and(|s| !s.contains(section)) {
@@ -645,7 +645,7 @@ fn handle(lib: &mut Library, report: &mut Option<Report>, item: &Item, r: Ready)
                     status += t("; переведена в utf-8", "; converted to utf-8");
                 } else if r.unsure {
                     lib.stats.odd_encoding.push(dest.clone());
-                    status += t("; кодировка не распознана, оставлена как есть", "; encoding not recognized, left as is");
+                    status += t("; кодировка не распознана, книга в «_Кодировка не распознана»", "; encoding not recognized, the book is in “_Кодировка не распознана”");
                 }
             }
             (status, genres::shown(dest.split(['\\', '/']).next().unwrap_or("")).to_string(), dest)

@@ -1,7 +1,7 @@
 # Паспорт программы: имя, версия и список готовых библиотек.
 [package]
 name = "sorter"
-version = "1.17.0"
+version = "1.18.0"
 edition = "2021"
 
 # Из одного кода получаются две программы: для командной строки и с окном.
@@ -42,3 +42,6 @@ opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.22", default-features = false }

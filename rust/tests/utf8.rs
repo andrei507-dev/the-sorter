@@ -59,6 +59,7 @@ fn new_books_become_utf8() {
     let s = sort(&src, &lib, false);
     assert_eq!((s.copied, s.recoded, s.duplicates, s.odd_encoding.len()), (2, 1, 1, 1));
     assert_eq!(std::fs::read(lib.join(&s.odd_encoding[0])).unwrap(), odd);
+    assert_eq!(Path::new(&s.odd_encoding[0]), Path::new("_Кодировка не распознана/3.fb2")); // своя папка, имя файла прежнее
     let sol = paths(&lib).into_iter().find(|p| p.contains("Солярис")).unwrap();
     assert_eq!(std::fs::read_to_string(lib.join(&sol)).unwrap(), book("Солярис", "utf-8"));
     assert_eq!(std::fs::read(src.join("1.fb2")).unwrap(), old("Солярис")); // исходник не тронут

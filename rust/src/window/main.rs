@@ -7,6 +7,7 @@ mod field;
 mod help;
 mod list;
 mod look;
+mod menu_bar;
 mod place;
 mod search;
 mod sift;
@@ -73,6 +74,8 @@ struct Window {
     sift_shot: bool, // открыть разбор на снимке
     menu_shot: bool, // показать меню «Вид» на снимке
     wheel: f32, // сколько накрутили колёсиком с Ctrl
+    #[cfg(target_os = "macos")]
+    mac_menu: menu_bar::Native,
 }
 
 impl Window {
@@ -121,6 +124,8 @@ impl Window {
             sift_shot: false,
             menu_shot: false,
             wheel: 1.0,
+            #[cfg(target_os = "macos")]
+            mac_menu: Default::default(),
             set,
         }
     }
@@ -342,8 +347,7 @@ impl Window {
                     ui.selectable_label(on, t(a.ru, a.en)).clicked()
                 });
                 if picked.inner {
-                    self.set.save(&[("accent", a.key.into())]);
-                    self.look.apply(ui.ctx(), &self.set);
+                    self.set_accent(ui.ctx(), a.key);
                 }
             }
         }
@@ -357,8 +361,9 @@ impl Window {
         }
         ui.separator();
         let hint = t("Показать «Разобрать…» у всех жанров и пункты для книг 18+. Без этой галочки окно проще, например чтобы показать библиотеку другим", "Show “Sort out…” for every genre and the items for 18+ books. Without this tick the window is simpler, for example to show the library to others");
-        if ui.checkbox(&mut self.search.sift_mode, t("Режим разбора", "Sorting-out mode")).on_hover_text(hint).changed() {
-            self.set.save(&[("sift_mode", if self.search.sift_mode { "1" } else { "0" }.into())]);
+        let mut sift_mode = self.search.sift_mode;
+        if ui.checkbox(&mut sift_mode, t("Режим разбора", "Sorting-out mode")).on_hover_text(hint).changed() {
+            self.set_sift_mode(sift_mode);
         }
         if self.search.sift_mode {
             let mut hide = adult::hidden();
@@ -366,21 +371,17 @@ impl Window {
             if ui.checkbox(&mut hide, t("Скрыть 18+", "Hide 18+")).on_hover_text(hint).changed() {
                 self.hide_adult(hide);
             }
-            let free = !self.sort.running() && self.indexing.is_none() && self.opened.is_dir();
+            let free = self.free();
             let collect = ui.add_enabled(free, egui::Button::new(t("Собрать 18+…", "Collect 18+…")));
             let hint = t("Найти такие книги во всей библиотеке. Сначала покажу список", "Find such books in the whole library. You see the list first");
             if collect.on_hover_text(hint).on_disabled_hover_text(t("Подождите, пока закончится сортировка или обновление индекса", "Wait until the sorting or the index update finishes")).clicked() {
-                let (dialog, ask) = sift::Sift::new_adult();
-                self.sift = Some(dialog);
-                self.send(ask);
+                self.start_sift(sift::Sift::new_adult());
                 ui.close();
             }
             let dupes = ui.add_enabled(free, egui::Button::new(t("Убрать повторы…", "Remove duplicates…")));
             let hint = t("Найти одно и то же издание в нескольких файлах и оставить лучший. Сначала покажу, что нашлось", "Find the same edition in several files and keep the best one. You see what was found first");
             if dupes.on_hover_text(hint).on_disabled_hover_text(t("Подождите, пока закончится сортировка или обновление индекса", "Wait until the sorting or the index update finishes")).clicked() {
-                let (dialog, ask) = sift::Sift::new_dupes();
-                self.sift = Some(dialog);
-                self.send(ask);
+                self.start_sift(sift::Sift::new_dupes());
                 ui.close();
             }
         }
@@ -414,12 +415,7 @@ impl Window {
             "A backup of the Favorites and your edits is always kept next to the library. A second folder, for example on another disk or on the network, saves them if the disk itself fails",
         );
         if ui.button(t("Вторая папка для копий…", "Second folder for backups…")).on_hover_text(hint).clicked() {
-            let start = if now.is_empty() { self.opened.clone() } else { PathBuf::from(&now) };
-            let dialog = rfd::FileDialog::new().set_title(t("Папка для копий отметок", "Folder for backups of marks"));
-            let dialog = if start.is_dir() { dialog.set_directory(&start) } else { dialog };
-            if let Some(dir) = dialog.pick_folder() {
-                self.set_backup(dir.to_string_lossy().into_owned());
-            }
+            self.pick_backup();
             ui.close();
         }
         if !now.is_empty() {
@@ -431,6 +427,47 @@ impl Window {
                     self.set_backup(String::new());
                 }
             });
+        }
+    }
+
+    fn pick_backup(&mut self) {
+        let now = self.set.get("backup_dir").unwrap_or("").to_string();
+        let start = if now.is_empty() { self.opened.clone() } else { PathBuf::from(&now) };
+        let dialog = rfd::FileDialog::new().set_title(t("Папка для копий отметок", "Folder for backups of marks"));
+        let dialog = if start.is_dir() { dialog.set_directory(&start) } else { dialog };
+        if let Some(dir) = dialog.pick_folder() {
+            self.set_backup(dir.to_string_lossy().into_owned());
+        }
+    }
+
+    /// Можно ли сейчас начать разбор всей библиотеки.
+    fn free(&self) -> bool {
+        !self.sort.running() && self.indexing.is_none() && self.opened.is_dir()
+    }
+
+    fn start_sift(&mut self, (dialog, ask): (sift::Sift, Ask)) {
+        self.sift = Some(dialog);
+        self.send(ask);
+    }
+
+    fn set_accent(&mut self, ctx: &egui::Context, key: &str) {
+        self.set.save(&[("accent", key.into())]);
+        self.look.apply(ctx, &self.set);
+    }
+
+    fn set_sift_mode(&mut self, on: bool) {
+        self.search.sift_mode = on;
+        self.set.save(&[("sift_mode", if on { "1" } else { "0" }.into())]);
+    }
+
+    fn switch_tab(&mut self, tab: Tab) {
+        if self.tab == tab {
+            return;
+        }
+        self.tab = tab;
+        self.search.focus = tab == Tab::Search;
+        if tab == Tab::Favorites {
+            self.send(Ask::Favorites);
         }
     }
 
@@ -470,14 +507,12 @@ impl Window {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             for (tab, name) in [(Tab::Sort, t("Сортировка", "Sorting")), (Tab::Search, t("Поиск", "Search")), (Tab::Favorites, t("★ Избранное", "★ Favorites"))] {
-                if ui.selectable_label(self.tab == tab, name).clicked() && self.tab != tab {
-                    self.tab = tab;
-                    self.search.focus = tab == Tab::Search;
-                    if tab == Tab::Favorites {
-                        self.send(Ask::Favorites);
-                    }
+                if ui.selectable_label(self.tab == tab, name).clicked() {
+                    self.switch_tab(tab);
                 }
             }
+            // на Mac «Вид» и «Справка» живут в верхней строке экрана
+            #[cfg(not(target_os = "macos"))]
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 if ui.button(t("Справка", "Help")).clicked() {
                     self.show_help(ui.ctx());
@@ -658,6 +693,120 @@ impl Window {
     }
 }
 
+/// Меню в верхней строке экрана Mac. Те же пункты, что в «Виде» и «Справке» окна на Windows.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Window {
+    fn menu_bar(&self) -> menu_bar::Bar {
+        use menu_bar::Entry as E;
+        let app = vec![
+            E::action("about", t("О программе", "About Sorter")),
+            E::Separator,
+            E::Standard("hide"),
+            E::Standard("hide_others"),
+            E::Standard("show_all"),
+            E::Separator,
+            E::action("quit", t("Завершить «Сортировщик»", "Quit Sorter")).key("CmdOrCtrl+Q"),
+        ];
+        let go = vec![
+            E::check("tab:sort", t("Сортировка", "Sorting"), self.tab == Tab::Sort).key("CmdOrCtrl+1"),
+            E::check("tab:search", t("Поиск", "Search"), self.tab == Tab::Search).key("CmdOrCtrl+2"),
+            E::check("tab:favorites", t("Избранное", "Favorites"), self.tab == Tab::Favorites).key("CmdOrCtrl+3"),
+        ];
+        let mut view: Vec<E> = LOOKS.iter().map(|(l, key, ru, en)| E::check(format!("look:{key}"), t(ru, en), self.look == *l)).collect();
+        view.push(E::action("colors", t("Свои цвета…", "Custom colors…")));
+        if self.look.is_modern() {
+            let accents = look::ACCENTS.iter().map(|a| E::check(format!("accent:{}", a.key), t(a.ru, a.en), a.key == look::accent().key)).collect();
+            view.push(E::Sub { text: t("Цвет кнопок", "Button color").into(), entries: accents });
+        }
+        view.extend([
+            E::Separator,
+            E::action("font:+", t("Крупнее шрифт", "Larger font")),
+            E::action("font:-", t("Мельче шрифт", "Smaller font")),
+            E::action("font:0", t("Обычный размер", "Default size")),
+            E::Separator,
+            E::check("sift_mode", t("Режим разбора", "Sorting-out mode"), self.search.sift_mode),
+        ]);
+        if self.search.sift_mode {
+            let free = self.free();
+            view.extend([
+                E::check("hide18", t("Скрыть 18+", "Hide 18+"), adult::hidden()),
+                E::action("collect18", t("Собрать 18+…", "Collect 18+…")).enabled(free),
+                E::action("dupes", t("Убрать повторы…", "Remove duplicates…")).enabled(free),
+            ]);
+        }
+        view.extend([E::Separator, E::action("backup", t("Вторая папка для копий…", "Second folder for backups…"))]);
+        let backup = self.set.get("backup_dir").unwrap_or("");
+        let n = backup.chars().count();
+        let backup = if n > 40 { format!("…{}", backup.chars().skip(n - 40).collect::<String>()) } else { backup.to_string() };
+        if !backup.is_empty() {
+            view.push(E::action("backup:off", tr!("Не делать копий в {backup}", "Stop making backups in {backup}")));
+        }
+        view.push(E::Separator);
+        let languages = [(false, "Русский", "lang:ru"), (true, "English", "lang:en")].map(|(on, name, id)| E::check(id, name, english() == on));
+        view.push(E::Sub { text: "Язык / Language".into(), entries: languages.into() });
+        let engines = web::ENGINES
+            .iter()
+            .map(|(name, key, _)| E::check(format!("web:{key}"), if *key == "yandex" { t("Яндекс", "Yandex") } else { name }, web::chosen() == *key))
+            .collect();
+        view.push(E::Sub { text: t("Поиск в интернете", "Web search").into(), entries: engines });
+        let window = vec![E::Standard("minimize"), E::Standard("zoom"), E::Separator, E::Standard("fullscreen")];
+        let help = vec![E::action("help", t("Справка «Сортировщика»", "Sorter Help")), E::action("about", t("О программе", "About Sorter"))];
+        vec![
+            (t("Сортировщик", "Sorter").into(), app),
+            (t("Переход", "Go").into(), go),
+            (t("Вид", "View").into(), view),
+            (t("Окно", "Window").into(), window),
+            (t("Справка", "Help").into(), help),
+        ]
+    }
+
+    /// Выбран пункт меню в верхней строке экрана.
+    fn menu_action(&mut self, ctx: &egui::Context, id: &str) {
+        let (what, arg) = id.split_once(':').unwrap_or((id, ""));
+        match what {
+            "about" => self.help.show_topic(ctx, t("О программе", "About")),
+            "help" => self.show_help(ctx),
+            "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            "tab" => self.switch_tab(match arg {
+                "sort" => Tab::Sort,
+                "favorites" => Tab::Favorites,
+                _ => Tab::Search,
+            }),
+            "look" => {
+                if let Some((l, ..)) = LOOKS.iter().find(|l| l.1 == arg) {
+                    self.set_look(ctx, *l);
+                }
+            }
+            "colors" => self.colors = Some(Colors::new(&self.set)),
+            "accent" => self.set_accent(ctx, arg),
+            "font" => {
+                let now = look::font_step(&self.set);
+                self.set_font(ctx, match arg { "+" => now + 1, "-" => now - 1, _ => 0 });
+            }
+            "sift_mode" => self.set_sift_mode(!self.search.sift_mode),
+            "hide18" => self.hide_adult(!adult::hidden()),
+            "collect18" if self.free() => self.start_sift(sift::Sift::new_adult()),
+            "dupes" if self.free() => self.start_sift(sift::Sift::new_dupes()),
+            "backup" if arg == "off" => self.set_backup(String::new()),
+            "backup" => self.pick_backup(),
+            "lang" => {
+                let on = arg == "en";
+                if english() != on {
+                    self.set.save(&[("language", arg.into())]);
+                    self.set_language(ctx, on);
+                }
+            }
+            "web" => {
+                if let Some((_, key, _)) = web::ENGINES.iter().find(|e| e.1 == arg) {
+                    web::choose(key);
+                    self.set.save(&[("search_engine", key.to_string())]);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl eframe::App for Window {
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
         self.shot_click(input);
@@ -688,6 +837,10 @@ impl eframe::App for Window {
         }
         self.receive();
         let ctx = ui.ctx().clone();
+        #[cfg(target_os = "macos")]
+        for id in self.mac_menu.update(&ctx, self.menu_bar()) {
+            self.menu_action(&ctx, &id);
+        }
         self.place.watch(&ctx);
         self.hot_keys(&ctx);
         if let Some(library) = self.sort.tick(&ctx, self.indexing.is_some() || self.changing()) {

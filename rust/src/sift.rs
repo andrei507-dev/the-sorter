@@ -51,7 +51,7 @@ pub fn free_list(root: &Path, plan: &Plan) -> PathBuf {
 
 /// Разделы, которые можно разбирать: все, кроме «18+» и книг без описания.
 pub fn can_sift(section: &str) -> bool {
-    section != crate::adult::SECTION && section != names::NO_DESCRIPTION
+    section != crate::adult::SECTION && section != names::NO_DESCRIPTION && section != names::BAD_ENCODING
 }
 
 pub(crate) fn free_name(dir: &Path, name: &str) -> PathBuf {

@@ -9,6 +9,8 @@ pub const FOREIGN: &str = "Иностранные";
 pub const REPLACED: &str = "_Заменённые";
 pub const CHECK: &str = "Проверить";
 pub const NO_DESCRIPTION: &str = "_Без описания";
+/// Книги, кодировку которых узнать не удалось: прочитать их, скорее всего, не получится.
+pub const BAD_ENCODING: &str = "_Кодировка не распознана";
 const NO_AUTHOR: &str = "Неизвестный автор";
 /// Служебные «авторы», которые оставляют конвертеры и сборщики.
 pub const JUNK_AUTHORS: &[&str] = &["computers", "fb2fix", "disclaimer", "unknown", "-", "- -"];
@@ -101,7 +103,7 @@ pub fn section_of(book: Option<&Book>) -> &'static str {
 
 /// Путь книги внутри библиотеки.
 pub fn target_path(section: &str, book: Option<&Book>, src_name: &str) -> PathBuf {
-    let Some(b) = book else {
+    let Some(b) = book.filter(|_| section != BAD_ENCODING) else {
         return PathBuf::from(safe_name(section, 80)).join(safe_name(file_name(src_name), 80));
     };
     folder(section, b).join(usual_file(b, src_name))
@@ -155,7 +157,7 @@ pub fn edition_names(dest: &Path, book: Option<&Book>) -> Vec<PathBuf> {
 /// Все разделы библиотеки в порядке для выбора.
 pub fn all_sections() -> Vec<&'static str> {
     let mut v = genres::all();
-    v.extend([genres::NO_GENRE, genres::OTHER_GENRE, FOREIGN, CHECK, NO_DESCRIPTION]);
+    v.extend([genres::NO_GENRE, genres::OTHER_GENRE, FOREIGN, CHECK, NO_DESCRIPTION, BAD_ENCODING]);
     v
 }
 

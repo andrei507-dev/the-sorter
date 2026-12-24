@@ -43,7 +43,7 @@ const NOT_BY_TEXT: &[&str] = &[
     "Компьютеры и интернет", "Детская литература", "Искусство", "Военное дело", "Старинная литература", "Периодика", "Спорт",
 ];
 /// Эти разделы не трогаем совсем.
-const SKIP: &[&str] = &[SECTION, names::FOREIGN, names::NO_DESCRIPTION];
+const SKIP: &[&str] = &[SECTION, names::FOREIGN, names::NO_DESCRIPTION, names::BAD_ENCODING];
 
 static GENRE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"erot|эроти|porn|порн|bdsm|бдсм|hentai|хентай|18\+|nc-17|sexual_perv|^adult$").unwrap());
 static KEYWORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<(?:\w+:)?keywords\b[^>]*>(.*?)</").unwrap());

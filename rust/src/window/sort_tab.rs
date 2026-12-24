@@ -687,6 +687,7 @@ fn sections_dialog(ctx: &egui::Context, look: Look, chosen: &mut HashSet<String>
                     for name in [all.get(i), all.get(i + half)].into_iter().flatten() {
                         let label = match *name {
                             names::NO_DESCRIPTION => t("Без описания (битые файлы)", "No description (damaged files)"),
+                            names::BAD_ENCODING => t("Кодировка не распознана", "Encoding not recognized"),
                             names::CHECK => t("Проверить (странный автор)", "To check (odd author)"),
                             names::FOREIGN => t("Иностранные (не на русском)", "Foreign (not in Russian)"),
                             n => shown(n),

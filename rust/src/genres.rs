@@ -228,7 +228,7 @@ fn own() -> Vec<&'static str> {
 }
 
 fn is_special(name: &str) -> bool {
-    [NO_GENRE, OTHER_GENRE, names::FOREIGN, names::CHECK, names::NO_DESCRIPTION].iter().any(|s| s.to_lowercase() == name.to_lowercase())
+    [NO_GENRE, OTHER_GENRE, names::FOREIGN, names::CHECK, names::NO_DESCRIPTION, names::BAD_ENCODING].iter().any(|s| s.to_lowercase() == name.to_lowercase())
 }
 
 /// Запоминает свои жанры открытой библиотеки.
@@ -321,6 +321,7 @@ const ENGLISH: &[(&str, &str)] = &[
     ("Иностранные", "Foreign"),
     ("Проверить", "To check"),
     ("_Без описания", "No description"),
+    ("_Кодировка не распознана", "Encoding not recognized"),
 ];
 
 /// Название раздела для показа на выбранном языке.
