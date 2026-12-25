@@ -1,7 +1,7 @@
 //! Поле для текста с меню правой кнопки: вырезать, копировать, вставить, выделить всё, а в строках поиска ещё «Очистить».
 
 use eframe::egui::text::{CCursor, CCursorRange};
-use eframe::egui::{Button, Id, PointerButton, Response, TextEdit, Ui, ViewportCommand};
+use eframe::egui::{self, Button, Id, PointerButton, Response, TextEdit, Ui, ViewportCommand};
 use fb2sorter::lang::t;
 
 /// Одна строка. hint — подсказка в пустом поле.
@@ -12,6 +12,18 @@ pub fn line(ui: &mut Ui, text: &mut String, key: &str, hint: &str, width: f32, l
 /// Строка на всю ширину с пунктом «Очистить». on — можно ли сейчас её менять. Второй ответ — текст изменился.
 pub fn wide(ui: &mut Ui, text: &mut String, key: &str, hint: &str, on: bool) -> (Response, bool) {
     ui.add_enabled_ui(on, |ui| show(ui, key, text, true, |s| TextEdit::singleline(s).hint_text(hint).desired_width(f32::INFINITY))).inner
+}
+
+/// Поле поиска со значком лупы слева.
+pub fn search(ui: &mut Ui, text: &mut String, key: &str, hint: &str) -> (Response, bool) {
+    let pad = ui.text_style_height(&egui::TextStyle::Body) + 10.0;
+    let margin = egui::Margin { left: pad as i8, right: 6, top: 5, bottom: 5 };
+    let out = show(ui, key, text, true, |s| TextEdit::singleline(s).hint_text(hint).margin(margin).desired_width(f32::INFINITY));
+    let rect = out.0.rect;
+    let size = ui.text_style_height(&egui::TextStyle::Body) * 0.9;
+    let center = egui::pos2(rect.left() + pad / 2.0 + 2.0, rect.center().y);
+    crate::look::paint_icon(ui.painter(), crate::look::Icon::Search, center, size, ui.visuals().weak_text_color());
+    out
 }
 
 /// Несколько строк.

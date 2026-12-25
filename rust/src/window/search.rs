@@ -84,13 +84,12 @@ impl Search {
     pub fn top(&mut self, ui: &mut egui::Ui, look: Look) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label(t("Автор, название или серия:", "Author, title or series:"));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let arrow = if self.side_open == look.is_modern() { "◂" } else { "▸" };
                 if ui.button(tr!("Панель {arrow}", "Panel {arrow}")).clicked() {
                     self.side_open = !self.side_open;
                 }
-                let (edit, new) = crate::field::wide(ui, &mut self.filter.query, "query", "", true);
+                let (edit, new) = crate::field::search(ui, &mut self.filter.query, "query", t("Автор, название или серия", "Author, title or series"));
                 changed = new;
                 if std::mem::take(&mut self.focus) {
                     edit.request_focus(); // сразу можно печатать
@@ -172,9 +171,9 @@ impl Search {
         // рисуются только видимые строки, поэтому десятки тысяч серий не тормозят
         ScrollArea::vertical().id_salt(name(self.side)).auto_shrink(false).show_rows(ui, height, total + first, |ui, rows| {
             for i in rows {
-                let (on, label, choice) = if i < first {
+                let (on, label, count, choice) = if i < first {
                     let on = self.filter.section.is_none() && self.filter.series.is_none();
-                    (on, format!("{}  ({books})", t("Все", "All")), None)
+                    (on, t("Все", "All").to_string(), books, None)
                 } else {
                     let ((text, n), chosen) = match self.side {
                         Side::Genres => (&self.sections[i - first], &self.filter.section),
@@ -183,9 +182,10 @@ impl Search {
                     let on = chosen.as_ref() == Some(text);
                     let label = if self.side == Side::Genres { shown(text) } else { text };
                     // второй щелчок снимает выбор
-                    (on, format!("{label}  ({n})"), if on { None } else { Some(text.clone()) })
+                    (on, label.to_string(), *n, if on { None } else { Some(text.clone()) })
                 };
-                let button = egui::Button::selectable(on, label).truncate();
+                // число книг бледнее и по правому краю, чтобы названия читались ровным столбцом
+                let button = egui::Button::selectable(on, label).truncate().right_text(RichText::new(count.to_string()).weak());
                 let row = ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), height),
                     egui::Layout::left_to_right(Align::Center).with_main_justify(true).with_main_align(Align::Min),

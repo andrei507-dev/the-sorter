@@ -70,6 +70,34 @@ pub struct SortTab {
     fraction: Option<f32>, // None — неизвестно, сколько всего работы
     job: Option<Job>,
     dialog: Option<Dialog>,
+    last: Option<LastSort>, // итоги прошлой сортировки, видны, пока журнал пуст
+    last_unsaved: bool,
+}
+
+/// Итоги прошлой сортировки. В настройках хранятся одной строкой.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct LastSort {
+    when: i64, // секунды с 1970 года
+    dry: bool,
+    total: usize,
+    copied: usize,
+    repeats: usize, // уже были в библиотеке или нашлась копия не хуже
+    replaced: usize,
+    errors: usize,
+}
+
+impl LastSort {
+    fn parse(s: &str) -> Option<Self> {
+        let v: Vec<i64> = s.split('|').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+        let &[when, dry, total, copied, repeats, replaced, errors] = v.as_slice() else { return None };
+        let n = |x: i64| x.max(0) as usize;
+        Some(LastSort { when, dry: dry != 0, total: n(total), copied: n(copied), repeats: n(repeats), replaced: n(replaced), errors: n(errors) })
+    }
+
+    fn save(&self) -> String {
+        let v = [self.when, self.dry as i64, self.total as i64, self.copied as i64, self.repeats as i64, self.replaced as i64, self.errors as i64];
+        v.map(|x| x.to_string()).join("|")
+    }
 }
 
 impl SortTab {
@@ -93,6 +121,8 @@ impl SortTab {
             fraction: Some(0.0),
             job: None,
             dialog: None,
+            last: set.get("last_sort").and_then(LastSort::parse),
+            last_unsaved: false,
         }
     }
 
@@ -148,65 +178,103 @@ impl SortTab {
     // ------------------------------------------------------------ вид вкладки
 
     pub fn ui(&mut self, ui: &mut egui::Ui, look: Look, set: &mut Settings) {
+        if std::mem::take(&mut self.last_unsaved) {
+            if let Some(l) = self.last {
+                set.save(&[("last_sort", l.save())]);
+            }
+        }
         let free = !self.running();
-        egui::Grid::new("paths").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-            ui.label(t("Откуда брать книги:", "Take books from:"));
-            let mut picked = None;
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled(free, egui::Button::new(t("Папка…", "Folder…"))).clicked() {
-                    picked = dialog_at(&self.source).set_title(t("Папка с книгами и архивами", "Folder with books and archives")).pick_folder();
-                }
-                if ui.add_enabled(free, egui::Button::new(t("Файл…", "File…"))).clicked() {
-                    let d = dialog_at(&self.source).set_title(t("Архив или книга", "Archive or book"));
-                    picked = d.add_filter(t("Книги и архивы", "Books and archives"), &["zip", "fb2"]).add_filter(t("Все файлы", "All files"), &["*"]).pick_file();
-                }
-                crate::field::wide(ui, &mut self.source, "source", "", free);
-            });
-            if let Some(p) = picked.take() {
-                self.source = p.display().to_string();
-            }
-            ui.end_row();
-
-            ui.label(t("Где библиотека:", "Library folder:"));
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled(free, egui::Button::new(t("Папка…", "Folder…"))).clicked() {
-                    let title = t("Папка библиотеки (можно создать новую)", "Library folder (you can create a new one)");
-                    picked = dialog_at(&self.library).set_title(title).pick_folder();
-                }
-                crate::field::wide(ui, &mut self.library, "library", "", free);
-            });
-            if let Some(p) = picked {
-                self.library = p.display().to_string();
-            }
-            ui.end_row();
-        });
-
-        ui.add_space(4.0);
-        ui.add_enabled(free, egui::Checkbox::new(&mut self.dry, t("Пробный прогон: создать отчёт, книги не копировать", "Dry run: create a report, do not copy books")));
-        ui.horizontal(|ui| {
-            ui.label(t("Не брать книги короче", "Skip books shorter than"));
-            ui.add_enabled(free, egui::DragValue::new(&mut self.min_pages).range(0..=100));
-            ui.label(t("стр. (0 — брать все), мусор не берётся всегда", "pages (0 = take all), junk is always skipped"));
-        });
-        ui.horizontal(|ui| {
-            ui.label(t("Какие жанры брать:", "Genres to take:"));
-            ui.label(RichText::new(self.sections_text()).strong());
-            if ui.add_enabled(free, egui::Button::new(t("Выбрать…", "Choose…"))).clicked() {
-                if !self.running() {
-                    index::own_genres(&self.library_path());
-                }
-                let all = || names::all_sections().into_iter().map(String::from).collect();
-                self.dialog = Some(Dialog::Sections(self.sections.clone().unwrap_or_else(all)));
-            }
-        });
-
         ui.add_space(6.0);
+        let gap = 14.0;
+        let full = ui.available_width();
+        let left_w = ((full - gap) * 0.6).floor();
+        let right_w = full - gap - left_w;
+        // обе рамки одной высоты: по правой, в ней три строки
+        let same = ui.text_style_height(&egui::TextStyle::Small) + 4.0 + 3.0 * (row_height(ui) + 8.0) + ui.spacing().item_spacing.y;
+        let mut picked = None;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            look.panel_in(ui, left_w, |ui| {
+                look.section_title(ui, t("Откуда и куда", "From where and to where"));
+                ui.add_space(4.0);
+                egui::Grid::new("paths").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    row_label(ui, t("Откуда брать книги", "Take books from"));
+                    right_row(ui, |ui| {
+                        if ui.add_enabled(free, egui::Button::new(t("Папка…", "Folder…"))).clicked() {
+                            picked = dialog_at(&self.source).set_title(t("Папка с книгами и архивами", "Folder with books and archives")).pick_folder().map(|p| (0, p));
+                        }
+                        if ui.add_enabled(free, egui::Button::new(t("Файл…", "File…"))).clicked() {
+                            let d = dialog_at(&self.source).set_title(t("Архив или книга", "Archive or book"));
+                            let d = d.add_filter(t("Книги и архивы", "Books and archives"), &["zip", "fb2"]).add_filter(t("Все файлы", "All files"), &["*"]);
+                            picked = d.pick_file().map(|p| (0, p));
+                        }
+                        crate::field::wide(ui, &mut self.source, "source", "", free);
+                    });
+                    ui.end_row();
+                    row_label(ui, t("Где библиотека", "Library folder"));
+                    right_row(ui, |ui| {
+                        if ui.add_enabled(free, egui::Button::new(t("Папка…", "Folder…"))).clicked() {
+                            let title = t("Папка библиотеки (можно создать новую)", "Library folder (you can create a new one)");
+                            picked = dialog_at(&self.library).set_title(title).pick_folder().map(|p| (1, p));
+                        }
+                        crate::field::wide(ui, &mut self.library, "library", "", free);
+                    });
+                    ui.end_row();
+                });
+                let used = ui.min_rect().height();
+                ui.add_space((same - used).max(0.0));
+            });
+            look.panel_in(ui, right_w, |ui| {
+                look.section_title(ui, t("Что брать", "What to take"));
+                ui.add_space(4.0);
+                egui::Grid::new("what").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    row_label(ui, t("Короче не брать", "Skip shorter than"));
+                    right_row(ui, |ui| ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                        ui.add_enabled(free, egui::DragValue::new(&mut self.min_pages).range(0..=100));
+                        ui.label(RichText::new(t("стр., 0 — брать все", "pages, 0 = take all")).weak());
+                    }).response)
+                    .on_hover_text(t("Мусор не берётся всегда", "Junk is always skipped"));
+                    ui.end_row();
+                    row_label(ui, t("Жанры", "Genres"));
+                    right_row(ui, |ui| {
+                        if ui.add_enabled(free, egui::Button::new(t("Выбрать…", "Choose…"))).clicked() {
+                            if !self.running() {
+                                index::own_genres(&self.library_path());
+                            }
+                            let all = || names::all_sections().into_iter().map(String::from).collect();
+                            self.dialog = Some(Dialog::Sections(self.sections.clone().unwrap_or_else(all)));
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(Label::new(RichText::new(self.sections_text()).strong()).truncate());
+                        });
+                    });
+                    ui.end_row();
+                    row_label(ui, t("Пробный прогон", "Dry run"));
+                    right_row(ui, |ui| ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                        look.toggle(ui, &mut self.dry, free);
+                        ui.add(Label::new(RichText::new(t("только отчёт, книги не копировать", "report only, books are not copied")).weak()).truncate());
+                    }));
+                    ui.end_row();
+                });
+                let used = ui.min_rect().height();
+                ui.add_space((same - used).max(0.0));
+            });
+        });
+        match picked {
+            Some((0, p)) => self.source = p.display().to_string(),
+            Some((_, p)) => self.library = p.display().to_string(),
+            None => {}
+        }
+
+        ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if ui.add_enabled(free, look.main_button(t("Сортировать", "Sort"))).clicked() {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if look.big_button(ui, t("Сортировать", "Sort"), free).clicked() {
                 self.start(ui.ctx(), set, false);
             }
             let stopping = self.job.as_ref().is_some_and(|j| j.stopping);
-            if ui.add_enabled(!free && !stopping, egui::Button::new(t("Остановить", "Stop"))).clicked() {
+            let stop = egui::Button::new(t("Остановить", "Stop")).min_size(egui::vec2(0.0, ui.min_rect().height().max(ui.spacing().interact_size.y)));
+            if ui.add_enabled(!free && !stopping, stop).clicked() {
                 self.stop();
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -221,15 +289,21 @@ impl SortTab {
                 }
             });
         });
-        ui.add_space(4.0);
-        look.bar(ui, self.fraction.unwrap_or(0.0), None);
+        ui.add_space(8.0);
+        if self.running() || self.fraction.is_some_and(|f| f > 0.0) {
+            look.bar(ui, self.fraction.unwrap_or(0.0), None);
+        }
         ui.horizontal(|ui| {
             if self.fraction.is_none() {
                 ui.spinner();
             }
-            ui.add(Label::new(&self.status).truncate());
+            ui.add(Label::new(RichText::new(&self.status).weak()).truncate());
         });
-        ui.add_space(4.0);
+        ui.add_space(6.0);
+        if self.log.is_empty() && free {
+            self.welcome(ui, look);
+            return;
+        }
         look.card(ui).inner_margin(8.0).show(ui, |ui| {
             ScrollArea::vertical().id_salt("log").auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 let log = ui.add(Label::new(&self.log).selectable(true).wrap());
@@ -239,6 +313,85 @@ impl SortTab {
                         ui.close();
                     }
                 });
+            });
+        });
+    }
+
+    /// Пока журнал пуст: как начать и итоги прошлой сортировки.
+    fn welcome(&self, ui: &mut egui::Ui, look: Look) {
+        let gap = 14.0;
+        let w = ((ui.available_width() - gap) / 2.0).floor();
+        let h = ui.available_height();
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            look.panel_in(ui, w, |ui| {
+                ui.set_min_height(h - 32.0);
+                ui.label(RichText::new(t("Как начать", "How to start")).heading().strong());
+                ui.add_space(6.0);
+                let steps = [
+                    (t("Откуда брать книги", "Where to take books from"), t("Выберите папку или архив с новыми книгами. Исходники программа не меняет.", "Choose a folder or an archive with new books. The program never changes the originals.")),
+                    (t("Где библиотека", "Where the library is"), t("Сюда книги лягут по жанрам и авторам. Папку можно выбрать новую или уже знакомую.", "Books go here by genre and author. The folder can be new or one you already have.")),
+                    (t("Сортировать", "Sort"), t("Повторы и обрывки в библиотеку не попадут. Ход работы виден здесь же.", "Duplicates and fragments stay out of the library. You see the progress right here.")),
+                ];
+                for (n, (title, text)) in steps.into_iter().enumerate() {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        look.step_badge(ui, n + 1);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(RichText::new(title).strong());
+                            ui.add(Label::new(RichText::new(text).weak()).wrap());
+                        });
+                    });
+                    ui.add_space(8.0);
+                }
+            });
+            look.panel_in(ui, w, |ui| {
+                ui.set_min_height(h - 32.0);
+                let Some(l) = self.last else {
+                    ui.label(RichText::new(t("Прошлая сортировка", "Last sorting")).heading().strong());
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(t("Здесь появятся итоги первой сортировки.", "The results of the first sorting will appear here.")).weak());
+                    return;
+                };
+                ui.horizontal(|ui| {
+                    let title = if l.dry { t("Прошлый пробный прогон", "Last dry run") } else { t("Прошлая сортировка", "Last sorting") };
+                    ui.label(RichText::new(title).heading().strong());
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(d) = chrono::DateTime::from_timestamp(l.when, 0) {
+                            ui.label(RichText::new(d.with_timezone(&chrono::Local).format("%d.%m.%Y, %H:%M").to_string()).weak());
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                let added = if l.dry { t("было бы добавлено", "would be added") } else { t("добавлено", "added") };
+                let tiles = [(l.copied, added, true), (l.repeats, t("уже были или повторы", "already there or duplicates"), false), (l.errors, t("ошибок", "errors"), false)];
+                let tile_w = ((ui.available_width() - 2.0 * 10.0) / 3.0).floor();
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    for (n, label, good) in tiles {
+                        let tile = egui::Frame::new().fill(ui.visuals().extreme_bg_color).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 10));
+                        ui.allocate_ui_with_layout(egui::vec2(tile_w, 0.0), egui::Layout::top_down(Align::Min), |ui| tile.show(ui, |ui| {
+                            ui.set_width(tile_w - 24.0);
+                            let size = ui.text_style_height(&egui::TextStyle::Body) * 1.7;
+                            let mut num = RichText::new(n.to_string()).size(size).strong();
+                            if good && n > 0 && look.is_modern() {
+                                num = num.color(if look == Look::Dark { egui::Color32::from_rgb(0x7f, 0xd1, 0xa8) } else { egui::Color32::from_rgb(0x1d, 0x7a, 0x4f) });
+                            }
+                            ui.label(num);
+                            ui.add(Label::new(RichText::new(label).weak()).truncate());
+                        }));
+                    }
+                });
+                ui.add_space(8.0);
+                let mut text = tr!("Просмотрено книг: {}.", "Books checked: {}.", l.total);
+                if l.replaced > 0 {
+                    text += &tr!(" Заменено лучшими копиями: {}.", " Replaced with better copies: {}.", l.replaced);
+                }
+                if l.errors == 0 {
+                    text += t(" Ошибок нет.", " No errors.");
+                }
+                ui.add(Label::new(RichText::new(text).weak()).wrap());
             });
         });
     }
@@ -500,6 +653,16 @@ impl SortTab {
     fn finish(&mut self, stats: Stats, report: Option<PathBuf>) -> Option<PathBuf> {
         let job = self.job.take()?;
         let dry = job.dry;
+        self.last = Some(LastSort {
+            when: chrono::Local::now().timestamp(),
+            dry,
+            total: stats.total,
+            copied: stats.copied,
+            repeats: stats.already + stats.duplicates + stats.same_edition,
+            replaced: stats.replaced,
+            errors: stats.errors,
+        });
+        self.last_unsaved = true;
         let pick = |a: &'static str, b: &'static str| if dry { a } else { b };
         self.fraction = Some(stats.total as f32 / job.total.max(1) as f32);
         self.report = report;
@@ -575,6 +738,22 @@ fn in_thread(ctx: &egui::Context, work: impl FnOnce(&Sender<Msg>) -> Msg + Send 
         ctx.request_repaint();
     });
     receive
+}
+
+/// Строка ячейки, заполняемая справа налево, высотой в одну кнопку.
+fn right_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let size = egui::vec2(ui.available_width(), row_height(ui));
+    ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(Align::Center), add).inner
+}
+
+/// Высота строки рамки: по самому высокому, полю ввода.
+fn row_height(ui: &egui::Ui) -> f32 {
+    ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body) + 2.0 * ui.spacing().button_padding.y + 6.0)
+}
+
+/// Подпись строки рамки, по середине высоты строки.
+fn row_label(ui: &mut egui::Ui, text: &str) {
+    ui.allocate_ui_with_layout(egui::vec2(0.0, row_height(ui)), egui::Layout::left_to_right(Align::Center), |ui| ui.label(text));
 }
 
 /// Окно выбора, открытое в нужной папке.

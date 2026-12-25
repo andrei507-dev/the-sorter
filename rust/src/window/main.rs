@@ -504,25 +504,29 @@ impl Window {
     }
 
     fn tabs(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            for (tab, name) in [(Tab::Sort, t("Сортировка", "Sorting")), (Tab::Search, t("Поиск", "Search")), (Tab::Favorites, t("★ Избранное", "★ Favorites"))] {
-                if ui.selectable_label(self.tab == tab, name).clicked() {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let tabs = [
+                (Tab::Sort, look::Icon::Sort, t("Сортировка", "Sorting")),
+                (Tab::Search, look::Icon::Search, t("Поиск", "Search")),
+                (Tab::Favorites, look::Icon::Star, t("Избранное", "Favorites")),
+            ];
+            for (tab, icon, name) in tabs {
+                if self.look.tab(ui, self.tab == tab, icon, name).clicked() {
                     self.switch_tab(tab);
                 }
             }
             // на Mac «Вид» и «Справка» живут в верхней строке экрана
             #[cfg(not(target_os = "macos"))]
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(t("Справка", "Help")).clicked() {
+                if ui.add(egui::Button::new(t("Справка", "Help")).frame(false)).clicked() {
                     self.show_help(ui.ctx());
                 }
-                let menu = egui::containers::menu::MenuButton::new(t("Вид", "View"));
+                let menu = egui::containers::menu::MenuButton::from_button(egui::Button::new(t("Вид ▾", "View ▾")).frame(false));
                 let stay = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
                 menu.config(stay).ui(ui, |ui| self.view_menu(ui));
             });
         });
-        ui.add_space(4.0);
     }
 
     /// Самый низ окна: место на диске и ход индексации, видно на любой вкладке.
@@ -542,9 +546,15 @@ impl Window {
             self.index_note = None;
         }
         let mut renew = false;
+        let status = match self.tab {
+            Tab::Sort => None,
+            Tab::Search => Some(self.search.list.status_line()),
+            Tab::Favorites => Some(self.fav_list.status_line()),
+        };
+        let disk = self.disk.as_ref().map_or(String::new(), |d| d.2.clone());
         ui.horizontal(|ui| {
-            ui.label(self.disk.as_ref().map_or("", |d| &d.2));
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| match (self.indexing, &self.index_note) {
+            ui.label(RichText::new(status.as_deref().unwrap_or(&disk)).weak());
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { match (self.indexing, &self.index_note) {
                 (Some((done, total)), _) if total > 0 => {
                     self.look.bar(ui, done as f32 / total as f32, Some(140.0));
                     ui.label(tr!("Обновляю индекс для поиска: {done} из {total}", "Updating the search index: {done} of {total}"));
@@ -562,6 +572,10 @@ impl Window {
                     let button = ui.small_button(t("Обновить индекс", "Update index"));
                     renew = button.on_hover_text(t("Нужно, если вы сами добавили или убрали книги в папке библиотеки", "Use this if you added or removed books in the library folder yourself")).clicked();
                 }
+            }
+            if status.is_some() {
+                ui.label(RichText::new(format!("{disk}  ·")).weak());
+            }
             });
         });
         if renew {
@@ -570,9 +584,8 @@ impl Window {
     }
 
     fn search_tab(&mut self, ui: &mut egui::Ui) {
-        let mut action = self.search.list.buttons(ui, self.look, &self.favs);
         let mut changed = self.search.side_panel(ui, self.look);
-        self.search.list.annotation(ui, self.look);
+        let mut action = self.search.list.annotation(ui, self.look, &self.favs);
         egui::CentralPanel::default().show(ui, |ui| {
             changed |= self.search.top(ui, self.look);
             ui.add_space(4.0);
@@ -593,8 +606,7 @@ impl Window {
     }
 
     fn favorites_tab(&mut self, ui: &mut egui::Ui) {
-        let mut action = self.fav_list.buttons(ui, self.look, &self.favs);
-        self.fav_list.annotation(ui, self.look);
+        let mut action = self.fav_list.annotation(ui, self.look, &self.favs);
         egui::CentralPanel::default().show(ui, |ui| {
             action = self.fav_list.table(ui, self.look, &self.favs).or(action);
         });
@@ -850,8 +862,17 @@ impl eframe::App for Window {
         if self.tab != Tab::Sort && self.opened != self.sort.library_path() {
             self.open_library(self.sort.library_path());
         }
-        Panel::top("tabs").show(ui, |ui| self.tabs(ui));
-        Panel::bottom("foot").show(ui, |ui| self.foot(ui));
+        let side = if self.look.is_modern() { self.look.palette().side } else { "" };
+        let mut top = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin { left: 10, right: 12, top: 0, bottom: 0 });
+        if let Ok(c) = egui::Color32::from_hex(side) {
+            top = top.fill(c);
+        }
+        Panel::top("tabs").frame(top).show(ui, |ui| self.tabs(ui));
+        let mut bottom = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(12, 4));
+        if let Ok(c) = egui::Color32::from_hex(side) {
+            bottom = bottom.fill(c);
+        }
+        Panel::bottom("foot").frame(bottom).show(ui, |ui| self.foot(ui));
         match self.tab {
             Tab::Sort => {
                 egui::CentralPanel::default().show(ui, |ui| self.sort.ui(ui, self.look, &mut self.set));

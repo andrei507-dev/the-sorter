@@ -120,6 +120,8 @@ impl Look {
         let (bg, fg) = (color(set.get("bg"), DEFAULT_COLORS[0]), color(set.get("fg"), DEFAULT_COLORS[1]));
         let dark = if self.is_modern() { self == Look::Dark } else { bg.intensity() < 0.5 };
         ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+        // заголовок окна Windows того же цвета, что и окно
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if dark { egui::SystemTheme::Dark } else { egui::SystemTheme::Light }));
         let points = set.get("font_size").and_then(|s| s.parse::<f32>().ok()).unwrap_or(10.0);
         let size = if self.is_modern() {
             FONT * text_scale()
@@ -154,7 +156,8 @@ impl Look {
             v.extreme_bg_color = hex(p.field);
             v.override_text_color = Some(hex(p.text));
             v.weak_text_color = Some(hex(p.weak));
-            v.selection.bg_fill = hex(p.field).lerp_to_gamma(accent, 0.2); // выбранная строка
+            v.selection.bg_fill = hex(p.field).lerp_to_gamma(accent, 0.28); // выбранная строка
+            v.faint_bg_color = hex(p.field).lerp_to_gamma(hex(p.text), 0.035); // строки таблицы через одну
             v.selection.stroke = egui::Stroke::new(1.0, accent);
             v.text_cursor.stroke.color = accent;
             v.menu_corner_radius = 7.into();
@@ -212,4 +215,155 @@ pub fn font_step(set: &Settings) -> i32 {
 
 pub fn by_key(key: &str) -> Option<Look> {
     LOOKS.iter().find(|l| l.1 == key.trim()).map(|l| l.0)
+}
+
+/// Значок вкладки, нарисованный линиями: так он одинаков на любом компьютере.
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Sort,
+    Search,
+    Star,
+}
+
+pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: egui::Pos2, size: f32, color: Color32) {
+    let s = size / 16.0;
+    let at = |x: f32, y: f32| center + egui::vec2((x - 8.0) * s, (y - 8.0) * s);
+    let line = egui::Stroke::new(1.6 * s.max(0.8), color);
+    match icon {
+        Icon::Sort => {
+            for (y, w) in [(3.0, 9.0), (8.0, 6.0), (13.0, 3.0)] {
+                painter.line_segment([at(1.0, y), at(1.0 + w, y)], line);
+            }
+            painter.line_segment([at(9.5, 10.0), at(15.0, 10.0)], line);
+            painter.add(egui::Shape::line(vec![at(12.5, 7.5), at(15.0, 10.0), at(12.5, 12.5)], line));
+        }
+        Icon::Search => {
+            painter.circle_stroke(at(7.0, 7.0), 4.8 * s, line);
+            painter.line_segment([at(10.6, 10.6), at(14.5, 14.5)], line);
+        }
+        Icon::Star => {
+            let points = (0..10)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (i as f32 / 5.0 - 0.5);
+                    let r = if i % 2 == 0 { 7.0 } else { 3.0 };
+                    at(8.0 + r * a.cos(), 8.5 + r * a.sin())
+                })
+                .collect::<Vec<_>>();
+            painter.add(egui::Shape::closed_line(points, line));
+        }
+    }
+}
+
+impl Look {
+    /// Вкладка наверху окна: значок и название, у выбранной цветная полоска снизу.
+    pub fn tab(self, ui: &mut egui::Ui, selected: bool, icon: Icon, text: &str) -> egui::Response {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let color = if selected { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+        let galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), color);
+        let icon_size = font.size;
+        let pad = egui::vec2(14.0, 10.0);
+        let size = egui::vec2(pad.x * 2.0 + icon_size + 8.0 + galley.size().x, pad.y * 2.0 + galley.size().y);
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        if ui.is_rect_visible(rect) {
+            let painter = ui.painter();
+            let hovered = response.hovered() && !selected;
+            let color = if hovered { ui.visuals().text_color() } else { color };
+            if hovered {
+                painter.rect_filled(rect.shrink2(egui::vec2(2.0, 4.0)), 6.0, ui.visuals().widgets.hovered.weak_bg_fill.gamma_multiply(0.6));
+            }
+            paint_icon(painter, icon, egui::pos2(rect.left() + pad.x + icon_size / 2.0, rect.center().y), icon_size, color);
+            let text_pos = egui::pos2(rect.left() + pad.x + icon_size + 8.0, rect.center().y - galley.size().y / 2.0);
+            painter.galley_with_override_text_color(text_pos, galley, color);
+            if selected {
+                let mark = if self.is_modern() { accent().color } else { ui.visuals().selection.stroke.color };
+                let bar = egui::Rect::from_min_max(egui::pos2(rect.left() + 6.0, rect.bottom() - 2.5), egui::pos2(rect.right() - 6.0, rect.bottom()));
+                painter.rect_filled(bar, 1.0, mark);
+            }
+        }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    /// Мелкий заголовок рамки заглавными буквами.
+    pub fn section_title(self, ui: &mut egui::Ui, text: &str) {
+        let text = egui::RichText::new(text.to_uppercase()).small().strong().color(ui.visuals().weak_text_color());
+        ui.label(text.extra_letter_spacing(0.6));
+    }
+
+    /// Рамка-карточка с полями.
+    pub fn panel(self, ui: &egui::Ui) -> egui::Frame {
+        let v = ui.visuals();
+        let fill = if self.is_modern() { v.panel_fill.lerp_to_gamma(v.extreme_bg_color, 0.55) } else { v.faint_bg_color };
+        egui::Frame::new().fill(fill).stroke(v.widgets.noninteractive.bg_stroke).corner_radius(9).inner_margin(egui::Margin::symmetric(16, 14))
+    }
+
+    /// Рамка шириной width (вместе с полями) с содержимым сверху вниз.
+    pub fn panel_in<R>(self, ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        let frame = self.panel(ui);
+        let inner = width - frame.total_margin().sum().x;
+        ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            frame.show(ui, |ui| {
+                ui.set_width(inner);
+                add(ui)
+            })
+            .inner
+        })
+        .inner
+    }
+
+    /// Переключатель вместо галочки.
+    pub fn toggle(self, ui: &mut egui::Ui, on: &mut bool, enabled: bool) -> egui::Response {
+        let h = ui.text_style_height(&egui::TextStyle::Body) + 2.0;
+        let size = egui::vec2(h * 1.8, h);
+        let (rect, mut response) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+        if response.clicked() {
+            *on = !*on;
+            response.mark_changed();
+        }
+        let t = ui.ctx().animate_bool(response.id, *on);
+        let v = ui.visuals();
+        let off = v.widgets.inactive.bg_fill.lerp_to_gamma(v.text_color(), 0.25);
+        let on_color = if self.is_modern() { accent().color } else { v.selection.bg_fill };
+        let mut fill = off.lerp_to_gamma(on_color, t);
+        let mut knob = if t > 0.5 && self.is_modern() { accent().text } else if v.dark_mode { v.text_color() } else { Color32::WHITE };
+        if !enabled {
+            fill = fill.gamma_multiply(0.5);
+            knob = knob.gamma_multiply(0.5);
+        }
+        let painter = ui.painter();
+        painter.rect_filled(rect, h / 2.0, fill);
+        let x = egui::lerp((rect.left() + h / 2.0)..=(rect.right() - h / 2.0), t);
+        painter.circle_filled(egui::pos2(x, rect.center().y), h / 2.0 - 3.0, knob);
+        response.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default })
+    }
+
+    /// Крупная главная кнопка с треугольником «пуск».
+    pub fn big_button(self, ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+        let font = egui::FontId::proportional(ui.text_style_height(&egui::TextStyle::Button) * 1.1);
+        let (fill, ink) = if self.is_modern() { (accent().color, accent().text) } else { (ui.visuals().widgets.inactive.bg_fill, ui.visuals().text_color()) };
+        let galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), ink);
+        let tri = font.size * 0.7;
+        let size = egui::vec2(28.0 * 2.0 + tri + 10.0 + galley.size().x, galley.size().y + 22.0);
+        let (rect, response) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+        let hover = enabled && response.hovered();
+        let (fill, ink) = if enabled { (fill, ink) } else { (fill.gamma_multiply(0.45), ink.gamma_multiply(0.6)) };
+        let fill = if hover { fill.lerp_to_gamma(Color32::WHITE, 0.12) } else { fill };
+        let painter = ui.painter();
+        painter.rect(rect, 8.0, fill, if self.is_modern() { egui::Stroke::NONE } else { ui.visuals().widgets.inactive.bg_stroke }, egui::StrokeKind::Inside);
+        let x = rect.left() + 28.0;
+        let c = rect.center().y;
+        painter.add(egui::Shape::convex_polygon(vec![egui::pos2(x, c - tri / 2.0), egui::pos2(x + tri * 0.9, c), egui::pos2(x, c + tri / 2.0)], ink, egui::Stroke::NONE));
+        painter.galley_with_override_text_color(egui::pos2(x + tri + 10.0, c - galley.size().y / 2.0), galley, ink);
+        response.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default })
+    }
+
+    /// Кружок с номером шага.
+    pub fn step_badge(self, ui: &mut egui::Ui, n: usize) {
+        let h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(h, h), egui::Sense::hover());
+        let base = if self.is_modern() { accent().color } else { ui.visuals().selection.bg_fill };
+        let v = ui.visuals();
+        ui.painter().circle_filled(rect.center(), h / 2.0, v.panel_fill.lerp_to_gamma(base, 0.22));
+        let ink = if self.is_modern() { base } else { v.text_color() };
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(h * 0.55), ink);
+    }
 }

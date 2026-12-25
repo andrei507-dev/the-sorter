@@ -222,57 +222,84 @@ impl BookList {
     }
 
     /// Нижняя строка с кнопками.
-    pub fn buttons(&self, ui: &mut egui::Ui, look: Look, favs: &HashSet<String>) -> Option<Action> {
+    /// Строка состояния списка: сколько найдено или выбрано. Видна внизу окна.
+    pub fn status_line(&self) -> String {
+        if self.marked.is_empty() {
+            self.status.clone()
+        } else {
+            tr!("Выбрано книг: {}", "Books selected: {}", self.marked.len())
+        }
+    }
+
+    /// Кнопки под аннотацией книги, главная «Открыть книгу» справа.
+    fn buttons(&self, ui: &mut egui::Ui, look: Look, favs: &HashSet<String>) -> Option<Action> {
         let mut action = None;
-        Panel::bottom(self.id.to_string() + "-buttons").show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if self.marked.is_empty() {
-                    ui.label(&self.status);
-                } else {
-                    ui.label(tr!("Выбрано книг: {}", "Books selected: {}", self.marked.len()));
-                }
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    let book = self.current();
-                    if ui.add_enabled(book.is_some(), egui::Button::new(t("Показать в папке", "Show in folder"))).clicked() {
-                        action = Some(Action::ShowInFolder);
-                    }
-                    if ui.add_enabled(book.is_some(), egui::Button::new(edit_name())).clicked() {
-                        action = Some(Action::Edit);
-                    }
-                    let name = fav_name(book.is_some_and(|b| favs.contains(&b.path)));
-                    if ui.add_enabled(book.is_some(), egui::Button::new(name)).clicked() {
-                        action = Some(Action::ToggleFav);
-                    }
-                    if ui.add_enabled(book.is_some(), look.main_button(t("Открыть книгу", "Open book"))).clicked() {
-                        action = Some(Action::Open);
-                    }
-                });
-            });
-            ui.add_space(4.0);
-        });
+        let book = self.current();
+        if ui.add_enabled(book.is_some(), look.main_button(t("Открыть книгу", "Open book"))).clicked() {
+            action = Some(Action::Open);
+        }
+        let name = fav_name(book.is_some_and(|b| favs.contains(&b.path)));
+        if ui.add_enabled(book.is_some(), egui::Button::new(name)).clicked() {
+            action = Some(Action::ToggleFav);
+        }
+        if ui.add_enabled(book.is_some(), egui::Button::new(edit_name())).clicked() {
+            action = Some(Action::Edit);
+        }
+        if ui.add_enabled(book.is_some(), egui::Button::new(t("Показать в папке", "Show in folder"))).clicked() {
+            action = Some(Action::ShowInFolder);
+        }
         action
     }
 
-    pub fn annotation(&self, ui: &mut egui::Ui, look: Look) {
-        let panel = Panel::bottom(self.id.to_string() + "-annotation").resizable(true).default_size(170.0).min_size(60.0);
+    /// Карточка выбранной книги: название, аннотация, файл и кнопки.
+    pub fn annotation(&self, ui: &mut egui::Ui, look: Look, favs: &HashSet<String>) -> Option<Action> {
+        let mut action = None;
+        let panel = Panel::bottom(self.id.to_string() + "-annotation").resizable(true).default_size(240.0).min_size(130.0);
         panel.show(ui, |ui| {
-            look.card(ui).inner_margin(8.0).show(ui, |ui| {
-                let id = (self.id, self.current().map(|b| b.path.as_str()));
-                ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| {
-                    let Some(b) = self.current() else { return };
-                    let year = if b.year.is_empty() { String::new() } else { format!(" ({})", b.year) };
-                    let text = if b.annotation.is_empty() { t("Аннотации нет.", "No annotation.") } else { &b.annotation };
-                    let mut title = RichText::new(format!("{} — {}{year}", b.author, b.title)).strong();
-                    if look.is_modern() {
-                        title = title.family(FontFamily::Name("title".into())).heading();
+            ui.add_space(6.0);
+            look.card(ui).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+                // внизу строка с кнопками, остальное место аннотации
+                let id = self.id.to_string() + "-card-buttons";
+                Panel::bottom(id).frame(egui::Frame::NONE).show_separator_line(false).resizable(false).show(ui, |ui| {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            action = self.buttons(ui, look, favs);
+                            ui.add_space(8.0);
+                            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                if let Some(b) = self.current() {
+                                    ui.add(Label::new(RichText::new(&b.path).weak().small()).truncate()).on_hover_text(&b.path);
+                                }
+                            });
+                        });
+                    });
+                });
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                    {
+                        let id = (self.id, self.current().map(|b| b.path.as_str()));
+                        ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| {
+                            let Some(b) = self.current() else {
+                                ui.label(RichText::new(t("Выберите книгу в списке.", "Choose a book in the list.")).weak());
+                                return;
+                            };
+                            let mut title = RichText::new(format!("{} — {}", b.author, b.title)).strong();
+                            if look.is_modern() {
+                                title = title.family(FontFamily::Name("title".into())).heading();
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add(Label::new(title).selectable(true));
+                                if !b.year.is_empty() {
+                                    ui.label(RichText::new(&b.year).weak().heading());
+                                }
+                            });
+                            let text = if b.annotation.is_empty() { t("Аннотации нет.", "No annotation.") } else { &b.annotation };
+                            ui.add(Label::new(text).selectable(true).wrap());
+                        });
                     }
-                    ui.add(Label::new(title).selectable(true).wrap());
-                    ui.add(Label::new(text).selectable(true).wrap());
-                    ui.add(Label::new(RichText::new(tr!("Файл: {}", "File: {}", b.path)).weak()).selectable(true).wrap());
                 });
             });
         });
+        action
     }
 
     pub fn table(&mut self, ui: &mut egui::Ui, look: Look, favs: &HashSet<String>) -> Option<Action> {
@@ -295,7 +322,7 @@ impl BookList {
         let fit = (ui.available_width() / 1080.0).clamp(0.65, 1.8);
         let cols = visible();
         // у каждого набора столбцов свои ширины, иначе они перепутаются
-        let mut table = TableBuilder::new(ui).id_salt((self.id, SHOWN.load(Ordering::Relaxed))).striped(false).resizable(true).sense(egui::Sense::click()).auto_shrink(false);
+        let mut table = TableBuilder::new(ui).id_salt((self.id, SHOWN.load(Ordering::Relaxed))).striped(true).resizable(true).sense(egui::Sense::click()).auto_shrink(false);
         for (n, &i) in cols.iter().enumerate() {
             let width = COLUMNS[i].2;
             let last = n + 1 == cols.len();
@@ -316,7 +343,13 @@ impl BookList {
                         _ => "",
                     };
                     let (_, cell) = header.col(|ui| {
-                        ui.add(Label::new(RichText::new(format!("{name}{mark}")).strong()).truncate());
+                        let weak = ui.visuals().weak_text_color();
+                        ui.add(Label::new(RichText::new(format!("{name}{mark}")).strong().color(weak)).truncate());
+                        // черта под заголовком, без разрывов между столбцами
+                        let r = ui.max_rect();
+                        let half = ui.spacing().item_spacing.x;
+                        let y = r.top() + height + 0.5;
+                        ui.painter().with_clip_rect(ui.ctx().content_rect()).hline((r.left() - half)..=(r.right() + half), y, ui.visuals().widgets.noninteractive.bg_stroke);
                     });
                     if cell.clicked() {
                         sort = Some(i);
