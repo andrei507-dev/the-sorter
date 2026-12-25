@@ -55,6 +55,10 @@ cargo build --release
 
 Идея, проверка и все решения: Andrei. Код написан вместе с Claude (Anthropic).
 
+## Лицензия
+
+MIT, см. файл [LICENSE](LICENSE): программу можно свободно использовать, менять и распространять, сохраняя упоминание авторов. Гарантий никаких: перед первой сортировкой лучше попробовать пробный прогон.
+
 ---
 
 ## English summary
@@ -62,3 +66,5 @@ cargo build --release
 The Sorter collects fb2 e-books from zip archives and folders into one tidy library, sorted by genre and author, with clear file names. When a book is already there it keeps the better copy (full text over a preview, newer file version, real illustrations, cleaner text, fuller description) and moves the replaced file to `_Заменённые`. It has instant search, favorites, editing of book details, an 18+ section and a built-in help in Russian and English.
 
 Download the Windows or Mac build from [Releases](../../releases). On a Mac, run `xattr -cr /Applications/Сортировщик.app` once, because the app is not signed by Apple. To build it yourself: install [Rust](https://rustup.rs), then `cd rust && cargo build --release`.
+
+License: MIT, see [LICENSE](LICENSE).
