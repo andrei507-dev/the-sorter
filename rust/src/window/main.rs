@@ -9,6 +9,7 @@ mod list;
 mod look;
 mod menu_bar;
 mod place;
+mod reader;
 mod search;
 mod sift;
 mod settings;
@@ -73,6 +74,8 @@ struct Window {
     edit_shot: bool, // открыть «Исправить» на снимке
     sift_shot: bool, // открыть разбор на снимке
     menu_shot: bool, // показать меню «Вид» на снимке
+    letters: Option<reader::Letters>, // просьбы из читалки
+    asked: Vec<String>, // что ещё искать, если автор из читалки не нашёлся
     wheel: f32, // сколько накрутили колёсиком с Ctrl
     #[cfg(target_os = "macos")]
     mac_menu: menu_bar::Native,
@@ -123,6 +126,8 @@ impl Window {
             edit_shot: false,
             sift_shot: false,
             menu_shot: false,
+            letters: None,
+            asked: Vec::new(),
             wheel: 1.0,
             #[cfg(target_os = "macos")]
             mac_menu: Default::default(),
@@ -172,6 +177,12 @@ impl Window {
                     self.send(Ask::Favorites);
                 }
                 Answer::Found { filter, books, total, letters, ms } => {
+                    // индекс ещё может пополниться, тогда поиск повторится сам
+                    if total == 0 && self.indexing.is_none() && filter == self.search.filter && !self.asked.is_empty() {
+                        self.search.filter.query = self.asked.remove(0);
+                        self.send(Ask::Find(self.search.filter.clone()));
+                        continue;
+                    }
                     let cleared = filter == Filter::default();
                     self.search.found(filter, books, total, letters, ms);
                     if cleared {
@@ -460,6 +471,21 @@ impl Window {
         self.set.save(&[("sift_mode", if on { "1" } else { "0" }.into())]);
     }
 
+    /// Показывает книги автора, по которому щёлкнули в читалке.
+    fn show_author(&mut self, author: &str) {
+        self.asked = reader::queries(author);
+        if self.asked.is_empty() {
+            return;
+        }
+        self.switch_tab(Tab::Search);
+        self.search.list.find = None;
+        self.search.filter = Filter { query: self.asked.remove(0), ..Default::default() };
+        // если библиотека ещё не открыта, поиск пойдёт сразу после открытия
+        if self.opened == self.sort.library_path() {
+            self.send(Ask::Find(self.search.filter.clone()));
+        }
+    }
+
     fn switch_tab(&mut self, tab: Tab) {
         if self.tab == tab {
             return;
@@ -592,6 +618,7 @@ impl Window {
             action = self.search.list.table(ui, self.look, &self.favs).or(action);
         });
         if changed {
+            self.asked.clear(); // дальше ищет человек
             self.search.list.find = None;
             self.send(Ask::Find(self.search.filter.clone()));
         }
@@ -824,6 +851,15 @@ impl eframe::App for Window {
         self.shot_click(input);
     }
 
+    /// Просьбы из читалки приходят и к свёрнутому окну.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if let Some(author) = self.letters.as_ref().and_then(|l| l.last()) {
+            self.show_author(&author);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
     /// Запоминает место окна и открытую вкладку.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if self.shot.is_some() {
@@ -947,6 +983,10 @@ fn title() -> &'static str {
 }
 
 fn main() -> eframe::Result {
+    let author = reader::asked();
+    if author.as_deref().is_some_and(reader::deliver) {
+        return Ok(()); // автора показало уже открытое окно
+    }
     let mut set = Settings::load();
     lang::set_english(set.english());
     let options = eframe::NativeOptions { viewport: place::restore(&set).with_icon(icon()), ..Default::default() };
@@ -956,6 +996,13 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             let mut w = Window::new(&cc.egui_ctx, set);
             w.prepare_shot(&cc.egui_ctx);
+            if let Some(a) = &author {
+                w.show_author(a);
+            }
+            if w.shot.is_none() {
+                reader::leave_address();
+                w.letters = reader::Letters::listen(cc.egui_ctx.clone());
+            }
             Ok(Box::new(w))
         }),
     )

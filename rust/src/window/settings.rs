@@ -16,13 +16,13 @@ fn read_pairs(text: &str) -> Pairs {
 }
 
 #[cfg(windows)]
-fn own_file() -> PathBuf {
+pub fn own_file() -> PathBuf {
     std::env::current_exe().unwrap_or_default().with_file_name("window.txt")
 }
 
 /// На Mac внутри программы писать нельзя, настройки лежат в папке пользователя.
 #[cfg(not(windows))]
-fn own_file() -> PathBuf {
+pub fn own_file() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let dir = home.join("Library/Application Support/Сортировщик");
     let _ = std::fs::create_dir_all(&dir);

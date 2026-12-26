@@ -1,6 +1,6 @@
 # Сборка программы для Windows и Mac на компьютерах GitHub.
-# Запускается, когда в репозиторий отправлена метка версии вида v1.15.0, или вручную на вкладке Actions.
-# Готовые файлы появляются в Releases (репозиторий закрытый, его видит только владелец).
+# Запускается кнопкой Run workflow на вкладке Actions или когда отправлена метка версии вида v1.15.0.
+# Готовые файлы появляются в Releases, версия берётся из rust/Cargo.toml.
 name: Сборка
 
 on:
@@ -34,12 +34,6 @@ jobs:
         with:
           name: windows
           path: ${{ env.ZIP }}
-
-      - name: В Releases
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: ${{ env.ZIP }}
 
   mac:
     runs-on: macos-latest
@@ -98,8 +92,20 @@ jobs:
           name: mac
           path: ${{ env.ZIP }}
 
-      - name: В Releases
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+  release:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
         with:
-          files: ${{ env.ZIP }}
+          path: out
+          merge-multiple: true
+
+      - name: В Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=v$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)
+          gh release create "$tag" out/*.zip --target "$GITHUB_SHA" --title "$tag" --notes "Скачайте архив: windows для Windows, mac для Mac с процессором Apple. Как установить и запустить в первый раз, написано в README."

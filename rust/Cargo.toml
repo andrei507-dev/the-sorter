@@ -1,7 +1,7 @@
 # Паспорт программы: имя, версия и список готовых библиотек.
 [package]
 name = "sorter"
-version = "1.19.0"
+version = "1.20.0"
 edition = "2021"
 license = "MIT"
 

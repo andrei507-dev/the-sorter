@@ -11,6 +11,7 @@
 - **Лучшая копия.** Если книга уже есть, программа сравнивает копии: полная книга лучше фрагмента, новая версия файла лучше старой, затем картинки, оформление текста, длина без вставок сайтов, полнота описания. Заменённый файл не пропадает, а уходит в папку `_Заменённые`.
 - **Поиск.** Мгновенный поиск по автору, названию и серии, панель жанров и серий, сортировка по любому столбцу. Правой кнопкой по заголовку можно выбрать столбцы: язык, издательство, переводчик, размер, дата добавления.
 - **Избранное и исправления.** Книги можно отмечать, исправлять автора, название, серию, год, жанр и аннотацию, искать сведения о книге в интернете.
+- **Связь с читалкой.** Щелчок по автору на полке [FB2 Book Lite](https://github.com/andrei507-dev/fb2-book-lite) (версия 1.5 и новее) открывает здесь поиск его книг.
 - **18+.** Книги для взрослых можно собрать в отдельный раздел и скрыть.
 - **Сохранность.** Отметки и исправления хранятся в отдельном маленьком файле рядом с библиотекой и копируются во вторую папку по выбору. Если индекс испорчен, программа соберёт его заново и вернёт отметки.
 - **Два языка.** Русский и английский, переключаются в меню «Вид».
@@ -42,7 +43,7 @@ cargo build --release
 
 Готовая программа: `rust\target\release\window.exe`. Проверки: `cargo test`.
 
-При отправке метки версии вида `v1.15.0` GitHub сам собирает программы для Windows и Mac и кладёт их в Releases (`.github/workflows/build.yml`).
+По кнопке «Run workflow» на вкладке Actions GitHub сам собирает программы для Windows и Mac и кладёт их в Releases. То же происходит при отправке метки версии вида `v1.15.0` (`.github/workflows/build.yml`).
 
 ## Устройство
 
@@ -63,7 +64,7 @@ MIT, см. файл [LICENSE](LICENSE): программу можно свобо
 
 ## English summary
 
-The Sorter collects fb2 e-books from zip archives and folders into one tidy library, sorted by genre and author, with clear file names. When a book is already there it keeps the better copy (full text over a preview, newer file version, real illustrations, cleaner text, fuller description) and moves the replaced file to `_Заменённые`. It has instant search, favorites, editing of book details, an 18+ section and a built-in help in Russian and English.
+The Sorter collects fb2 e-books from zip archives and folders into one tidy library, sorted by genre and author, with clear file names. When a book is already there it keeps the better copy (full text over a preview, newer file version, real illustrations, cleaner text, fuller description) and moves the replaced file to `_Заменённые`. It has instant search, favorites, editing of book details, an 18+ section, a link with the [FB2 Book Lite](https://github.com/andrei507-dev/fb2-book-lite) reader (click an author there to search here) and a built-in help in Russian and English.
 
 Download the Windows or Mac build from [Releases](../../releases). On a Mac, run `xattr -cr /Applications/Сортировщик.app` once, because the app is not signed by Apple. To build it yourself: install [Rust](https://rustup.rs), then `cd rust && cargo build --release`.
 

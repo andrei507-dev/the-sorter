@@ -136,6 +136,9 @@ To paste text, press Ctrl+V or right-click the field and choose “Paste”. “
 
 Up to 20,000 books are shown at a time. If more are found, make the query more precise. When you open a library, the line below the list shows how many books it has and how much space they take.
 
+# From the FB2 Book Lite reader
+If you use the FB2 Book Lite reader, click an author on its shelf. The search opens here with that author's books. If the Sorter is already open, the search appears in the same window. The reader finds the program after it has been started once.
+
 # Genres and series
 There is a panel beside the list. At its top choose what to show: “Genres” or “Series”.
 - Click a genre or a series, and only its books stay in the list. The search field now searches within your choice.

@@ -9,6 +9,9 @@
 # личные настройки
 settings.txt
 window.txt
+window.lock
+author.txt
+author.tmp
 # то, что создаётся само
 __pycache__/
 /rust/target/
