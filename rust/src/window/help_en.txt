@@ -315,7 +315,7 @@ The Sorter for fb2, version {version}.
 The program sorts fb2 books from archives and folders by genre and author, removes duplicates while keeping the best copy, and helps you search the library. It never changes the source archives.
 
 # Who made it
-Idea, testing and every decision: Andrei. The code was written in Rust together with Claude, the assistant from Anthropic.
+Idea, testing and every decision: andrei507-dev. The code was written in Rust together with Claude, the assistant from Anthropic.
 
 # What is inside
 - The window is made with egui, and the search index is kept in SQLite.

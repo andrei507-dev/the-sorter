@@ -54,7 +54,7 @@ cargo build --release
 
 ## Авторы
 
-Идея, проверка и все решения: Andrei. Код написан вместе с Claude (Anthropic).
+Идея, проверка и все решения: andrei507-dev. Код написан вместе с Claude (Anthropic).
 
 ## Лицензия
 
