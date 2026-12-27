@@ -19,7 +19,10 @@ impl Place {
             }
             self.maximized = v.maximized == Some(true);
             if let (false, Some(inner), Some(outer)) = (self.maximized, v.inner_rect, v.outer_rect) {
-                self.normal = Some((inner.size(), outer.min));
+                // на Mac место окна задаётся по его содержимому, без строки заголовка,
+                // иначе окно при каждом запуске уезжает вверх на высоту заголовка
+                let at = if cfg!(target_os = "macos") { inner.min } else { outer.min };
+                self.normal = Some((inner.size(), at));
             }
         });
     }

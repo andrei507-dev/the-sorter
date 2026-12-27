@@ -60,6 +60,7 @@ struct Window {
     favs: HashSet<String>,
     indexing: Option<(usize, usize)>,
     index_note: Option<(String, Instant)>, // сообщение об индексе, видно 10 секунд
+    stats: Option<(usize, Option<i64>)>,   // книг в библиотеке и сколько они занимают
     disk: Option<(PathBuf, Instant, String)>,
     ask_quit: bool,
     close_later: bool,
@@ -112,6 +113,7 @@ impl Window {
             favs: HashSet::new(),
             indexing: None,
             index_note: None,
+            stats: None,
             disk: None,
             ask_quit: false,
             close_later: false,
@@ -167,6 +169,7 @@ impl Window {
             }
             match a {
                 Answer::Lists { count, size, sections, series, favs, edited } => {
+                    self.stats = Some((count, size));
                     let size = size.map_or(String::new(), |s| format!(", {}", gb(s)));
                     self.search.list.status = tr!("В библиотеке книг: {count}{size}, серий: {}", "Books in the library: {count}{size}, series: {}", series.len());
                     self.search.set_lists(sections, series);
@@ -562,7 +565,8 @@ impl Window {
         if self.disk.as_ref().is_none_or(old) {
             let text = match sort_tab::disk_space(&library) {
                 Some((drive, free, total)) => {
-                    tr!("Библиотека на диске {drive}  свободно {} из {}", "Library is on drive {drive}  free {} of {}", gb(free as i64), gb(total as i64))
+                    let drive = drive.trim_end_matches(':');
+                    tr!("диск {drive}: свободно {} из {}", "drive {drive}: {} free of {}", gb(free as i64), gb(total as i64))
                 }
                 None => t("Свободное место: не удалось узнать", "Free space: unknown").into(),
             };
@@ -577,9 +581,17 @@ impl Window {
             Tab::Search => Some(self.search.list.status_line()),
             Tab::Favorites => Some(self.fav_list.status_line()),
         };
+        // сведения о библиотеке видны всегда, справа внизу
         let disk = self.disk.as_ref().map_or(String::new(), |d| d.2.clone());
+        let library_text = match self.stats.filter(|_| self.opened.is_dir()) {
+            Some((n, size)) => {
+                let size = size.map_or(String::new(), |s| tr!(", занимает {}", ", {}", gb(s)));
+                tr!("Библиотека: {} книг{size}  ·  {disk}", "Library: {} books{size}  ·  {disk}", spaced(n))
+            }
+            None => disk,
+        };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(status.as_deref().unwrap_or(&disk)).weak());
+            ui.label(RichText::new(status.as_deref().unwrap_or("")).weak());
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { match (self.indexing, &self.index_note) {
                 (Some((done, total)), _) if total > 0 => {
                     self.look.bar(ui, done as f32 / total as f32, Some(140.0));
@@ -599,8 +611,8 @@ impl Window {
                     renew = button.on_hover_text(t("Нужно, если вы сами добавили или убрали книги в папке библиотеки", "Use this if you added or removed books in the library folder yourself")).clicked();
                 }
             }
-            if status.is_some() {
-                ui.label(RichText::new(format!("{disk}  ·")).weak());
+            if !library_text.is_empty() {
+                ui.label(RichText::new(library_text).weak());
             }
             });
         });
@@ -895,8 +907,12 @@ impl eframe::App for Window {
             self.disk = None;
             self.open_library(library); // новые книги сразу видны в поиске
         }
-        if self.tab != Tab::Sort && self.opened != self.sort.library_path() {
-            self.open_library(self.sort.library_path());
+        // на «Сортировке» знакомую библиотеку тоже открываем сразу, чтобы внизу были её сведения;
+        // пока путь только набирают, индекса там нет и ничего не открывается
+        let library = self.sort.library_path();
+        let known = library.join(fb2sorter::index::INDEX_NAME).is_file() && !self.sort.running();
+        if (self.tab != Tab::Sort || known) && self.opened != library {
+            self.open_library(library);
         }
         let side = if self.look.is_modern() { self.look.palette().side } else { "" };
         let mut top = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin { left: 10, right: 12, top: 0, bottom: 0 });
@@ -932,6 +948,20 @@ impl eframe::App for Window {
         self.closing(&ctx);
         self.take_shot(&ctx);
     }
+}
+
+/// Число с пробелами между тысячами: 518 217, по-английски 518,217.
+fn spaced(n: usize) -> String {
+    let digits = n.to_string();
+    let sep = if english() { ',' } else { '\u{a0}' };
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(sep);
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Байты в «12,3 ГБ» / «850 МБ», по-английски «12.3 GB».
