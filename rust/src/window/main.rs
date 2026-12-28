@@ -15,6 +15,7 @@ mod sift;
 mod settings;
 mod shot;
 mod sort_tab;
+mod voice;
 mod web;
 mod worker;
 
@@ -280,6 +281,11 @@ impl Window {
         let path = self.opened.join(&book.path);
         match action {
             Action::Open => open_path(&path),
+            Action::ReadAloud => {
+                if let Err(e) = voice::read(&path) {
+                    self.index_note = Some((tr!("Не удалось открыть Pocket-TTS Reader: {e}", "Could not open Pocket-TTS Reader: {e}"), Instant::now()));
+                }
+            }
             Action::ShowInFolder => show_in_folder(&path),
             Action::ToggleFav => self.send(Ask::Toggle(book.path)),
             Action::Web => web::search(&book.author, &book.title),

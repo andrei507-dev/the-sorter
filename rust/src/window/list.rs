@@ -14,10 +14,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
     Open,
+    ReadAloud, // передать книгу в Pocket-TTS Reader
     ShowInFolder,
     ToggleFav,
     Edit,
     Web, // найти книгу в интернете
+}
+
+fn read_name() -> &'static str {
+    t("Читать вслух", "Read aloud")
 }
 
 const COLUMNS: [(&str, &str, f32); 12] = [
@@ -238,6 +243,9 @@ impl BookList {
         if ui.add_enabled(book.is_some(), look.main_button(t("Открыть книгу", "Open book"))).clicked() {
             action = Some(Action::Open);
         }
+        if crate::voice::program().is_some() && ui.add_enabled(book.is_some(), egui::Button::new(read_name())).clicked() {
+            action = Some(Action::ReadAloud);
+        }
         let name = fav_name(book.is_some_and(|b| favs.contains(&b.path)));
         if ui.add_enabled(book.is_some(), egui::Button::new(name)).clicked() {
             action = Some(Action::ToggleFav);
@@ -401,6 +409,9 @@ impl BookList {
                             }
                         };
                         item(ui, t("Открыть книгу", "Open book"), Action::Open);
+                        if crate::voice::program().is_some() {
+                            item(ui, read_name(), Action::ReadAloud);
+                        }
                         item(ui, t("Показать в папке", "Show in folder"), Action::ShowInFolder);
                         ui.separator();
                         item(ui, fav_name(fav), Action::ToggleFav);
