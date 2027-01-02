@@ -120,7 +120,7 @@ impl SortTab {
             dry: false,
             min_pages: set.get("min_pages").and_then(|s| s.parse().ok()).unwrap_or(text::SMALL_PAGES),
             sections,
-            status: Self::hello(),
+            status: String::new(),
             log: String::new(),
             report: None,
             fraction: Some(0.0),
@@ -164,13 +164,9 @@ impl SortTab {
     /// Язык поменяли: прежняя строка состояния осталась на другом языке.
     pub fn new_language(&mut self) {
         if !self.running() {
-            self.status = Self::hello();
+            self.status.clear();
             self.fraction = Some(0.0);
         }
-    }
-
-    fn hello() -> String {
-        t("Выберите, откуда брать книги и где библиотека.", "Choose where to take books from and where the library is.").into()
     }
 
     fn info(&mut self, title: &str, text: impl Into<String>) {
@@ -276,7 +272,8 @@ impl SortTab {
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            if look.big_button(ui, t("Сортировать", "Sort"), free).clicked() {
+            let hint = t("Выберите, откуда брать книги и где библиотека.", "Choose where to take books from and where the library is.");
+            if look.big_button(ui, t("Сортировать", "Sort"), free).on_hover_text(hint).clicked() {
                 self.start(ui.ctx(), set, false);
             }
             let stopping = self.job.as_ref().is_some_and(|j| j.stopping);
@@ -306,13 +303,15 @@ impl SortTab {
                 None => look.busy_bar(ui),
             }
         }
-        ui.horizontal(|ui| {
-            if self.fraction.is_none() {
-                ui.spinner();
-            }
-            ui.add(Label::new(RichText::new(&self.status).weak()).truncate());
-        });
-        ui.add_space(6.0);
+        if !self.status.is_empty() {
+            ui.horizontal(|ui| {
+                if self.fraction.is_none() {
+                    ui.spinner();
+                }
+                ui.add(Label::new(RichText::new(&self.status).weak()).truncate());
+            });
+            ui.add_space(6.0);
+        }
         if self.log.is_empty() && free {
             self.welcome(ui, look);
             return;
