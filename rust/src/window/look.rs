@@ -208,6 +208,25 @@ impl Look {
     }
 }
 
+impl Look {
+    /// Полоска, пока неизвестно, сколько всего работы: по ней бежит отрезок.
+    pub fn busy_bar(self, ui: &mut egui::Ui) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::hover());
+        let v = ui.visuals();
+        let fill = if self.is_modern() { accent().color } else { v.selection.bg_fill };
+        ui.painter().rect_filled(rect, 5.0, v.extreme_bg_color);
+        let run = (ui.input(|i| i.time) * 0.55).fract() as f32;
+        let run = run * run * (3.0 - 2.0 * run); // мягкий разгон и торможение
+        let part = rect.width() * 0.22;
+        let x = rect.left() - part + (rect.width() + part) * run;
+        let piece = egui::Rect::from_min_max(egui::pos2(x.max(rect.left()), rect.top()), egui::pos2((x + part).min(rect.right()), rect.bottom()));
+        if piece.width() > 1.0 {
+            ui.painter().rect_filled(piece, 5.0, fill);
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
 /// На сколько точек шрифт крупнее (или мельче) обычного.
 pub fn font_step(set: &Settings) -> i32 {
     set.get("font_step").and_then(|s| s.parse().ok()).unwrap_or(0).clamp(-6, 20)

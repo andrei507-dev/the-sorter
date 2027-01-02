@@ -1,6 +1,8 @@
 //! Откуда берём книги: папка с подпапками, архив zip или один файл fb2. Только чтение.
 
 use crate::tr;
+use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
 #[cfg(windows)]
 use std::ffi::c_void;
 use std::ffi::OsString;
@@ -15,6 +17,7 @@ use std::os::windows::io::{AsRawHandle, RawHandle};
 #[cfg(unix)]
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
@@ -154,10 +157,54 @@ impl Seek for SharedFile {
 
 type Archive = ZipArchive<SharedFile>;
 
-fn open_zip(path: &Path) -> Result<Archive, String> {
+fn open_file(path: &Path) -> Result<SharedFile, String> {
     let file = retry(|| File::open(path)).map_err(|e| e.to_string())?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
-    ZipArchive::new(SharedFile { file: Arc::new(file), pos: 0, len }).map_err(|e| e.to_string())
+    Ok(SharedFile { file: Arc::new(file), pos: 0, len })
+}
+
+fn open_zip(path: &Path) -> Result<Archive, String> {
+    ZipArchive::new(open_file(path)?).map_err(|e| e.to_string())
+}
+
+/// Архив, у которого нужно только оглавление. Имена и размеры в нём уже есть, но библиотека zip
+/// ради каждой книги читает ещё и её заголовок с диска: по сети это минуты. После `short` вместо
+/// чтения она получает пустой заголовок. Книги через такой архив не читают.
+struct Contents {
+    file: io::BufReader<SharedFile>,
+    short: Arc<AtomicBool>,
+    at: usize,
+}
+
+impl Read for Contents {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if !self.short.load(Ordering::Relaxed) {
+            return self.file.read(buf);
+        }
+        for b in buf.iter_mut() {
+            *b = b"PK\x03\x04".get(self.at).copied().unwrap_or(0);
+            self.at += 1;
+        }
+        Ok(buf.len())
+    }
+}
+
+impl Seek for Contents {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        if !self.short.load(Ordering::Relaxed) {
+            // обычный seek выбросил бы прочитанное вперёд, а библиотека зовёт его на каждой записи оглавления
+            let now = self.file.stream_position()?;
+            let to = match to {
+                SeekFrom::Start(n) => n as i64,
+                SeekFrom::Current(n) => now as i64 + n,
+                SeekFrom::End(_) => return self.file.seek(to),
+            };
+            self.file.seek_relative(to - now as i64)?;
+            return Ok(to as u64);
+        }
+        self.at = 0;
+        Ok(0)
+    }
 }
 
 /// «._имя.fb2» — служебные файлы macOS, а не книги.
@@ -166,7 +213,16 @@ fn is_book(name: &str) -> bool {
 }
 
 /// (номер в архиве, имя, размер) для каждой книги.
-fn zip_books(z: &mut Archive) -> Vec<(usize, String, u64)> {
+fn zip_books(path: &Path) -> Result<Vec<(usize, String, u64)>, String> {
+    let short = Arc::<AtomicBool>::default();
+    // оглавление читается крупными порциями: по сети каждое обращение на счету
+    let file = io::BufReader::with_capacity(64 << 10, open_file(path)?);
+    let mut z = ZipArchive::new(Contents { file, short: short.clone(), at: 0 }).map_err(|e| e.to_string())?;
+    short.store(true, Ordering::Relaxed);
+    Ok(list_books(&mut z))
+}
+
+fn list_books<R: Read + Seek>(z: &mut ZipArchive<R>) -> Vec<(usize, String, u64)> {
     (0..z.len())
         .filter_map(|i| {
             let f = z.by_index_raw(i).ok()?;
@@ -230,6 +286,30 @@ fn unzip(mut z: Archive, index: usize, size: u64) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
+/// Строка списка в окне: большой архив или папка с мелочью.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Row {
+    pub name: String,
+    pub folder: bool,
+    /// Архивов всего, просмотрено и не открылось.
+    pub archives: usize,
+    pub opened: usize,
+    pub broken: usize,
+    pub books: usize,
+    pub size: u64,
+}
+
+impl Row {
+    pub fn ready(&self) -> bool {
+        self.opened == self.archives
+    }
+}
+
+/// Архив от такого размера всегда получает свою строку. Второе число — для «книга.fb2.zip» с одной книгой.
+const BIG: [u64; 2] = [2 << 20, 30 << 20];
+/// Столько архивов помещается в список и без сводки по папкам.
+const FEW: usize = 40;
+
 /// Список файлов источника. Составляется один раз, большая сетевая папка обходится долго.
 pub struct Source {
     root: PathBuf,
@@ -238,6 +318,15 @@ pub struct Source {
     pub folders: usize,
     pub books: usize,
     pub size: u64,
+    /// Архивы: всего, просмотрено, не открылись.
+    pub archives: usize,
+    pub opened: usize,
+    pub broken: Vec<String>,
+    /// Строки для окна и та, что просматривается сейчас. Пусто, пока идёт обход папок.
+    pub rows: Vec<Row>,
+    pub current: usize,
+    /// Какая часть архивов просмотрена, с учётом их размера.
+    pub share: f32,
 }
 
 fn ends_with(name: &str, ext: &str) -> bool {
@@ -246,7 +335,7 @@ fn ends_with(name: &str, ext: &str) -> bool {
 
 impl Source {
     pub fn new(src: &Path) -> Self {
-        Source { root: long_path(src), files: vec![], errors: vec![], folders: 0, books: 0, size: 0 }
+        Source { root: long_path(src), files: vec![], errors: vec![], folders: 0, books: 0, size: 0, archives: 0, opened: 0, broken: vec![], rows: vec![], current: 0, share: 0.0 }
     }
 
     /// Путь внутри папки: по нему книгу легко найти среди многих подпапок.
@@ -256,12 +345,13 @@ impl Source {
         name.to_string_lossy().nfc().collect() // macOS хранит «й» двумя знаками
     }
 
-    /// Обходит папку. stop() -> true прерывает, тогда ответ false.
+    /// Обходит папки, затем просматривает архивы: к этому времени уже известно, сколько их.
+    /// stop() -> true прерывает, тогда ответ false.
     pub fn scan(&mut self, progress: &dyn Fn(&Source), stop: &dyn Fn() -> bool) -> io::Result<bool> {
         let meta = std::fs::metadata(&self.root)?;
         if meta.is_file() {
             self.add(self.root.clone(), meta.len());
-            return Ok(true);
+            return Ok(self.look_inside(progress, stop));
         }
         let mut queue = vec![self.root.clone()];
         while let Some(folder) = queue.pop() {
@@ -292,7 +382,7 @@ impl Source {
             queue.extend(inner.into_iter().rev());
             progress(self);
         }
-        Ok(true)
+        Ok(self.look_inside(progress, stop))
     }
 
     fn add(&mut self, path: PathBuf, size: u64) {
@@ -300,16 +390,93 @@ impl Source {
             self.books += 1;
             self.size += size;
         } else {
-            match open_zip(&path) {
-                Ok(mut z) => {
-                    let books = zip_books(&mut z);
-                    self.books += books.len();
-                    self.size += books.iter().map(|b| b.2).sum::<u64>();
-                }
-                Err(_) => self.books += 1, // битый архив: при сортировке попадёт в ошибки
-            }
+            self.archives += 1;
         }
         self.files.push((path, size));
+    }
+
+    /// Раскладывает файлы по строкам. Большие архивы видны по одному, а мелочь собрана по папкам
+    /// верхнего уровня: тысячи строк только мелькали бы. Ответ — номер строки каждого файла.
+    fn make_rows(&mut self) -> Vec<usize> {
+        let own = |path: &Path, size: u64| {
+            let name = path.to_string_lossy();
+            !ends_with(&name, ".fb2") && (self.archives <= FEW || size >= BIG[ends_with(&name, ".fb2.zip") as usize])
+        };
+        let top = |path: &Path| {
+            let rel = path.strip_prefix(&self.root).unwrap_or(path);
+            let mut parts = rel.components();
+            let first = parts.next().map(|c| c.as_os_str().to_string_lossy().nfc().collect::<String>()).unwrap_or_default();
+            if parts.next().is_some() { first } else { String::new() } // файл лежит прямо в источнике
+        };
+        let tops: HashSet<String> = self.files.iter().filter(|(p, s)| !own(p, *s)).map(|(p, _)| top(p)).collect();
+        let together = tops.len() > FEW;
+        let root_name = || self.root.file_name().unwrap_or_default().to_string_lossy().nfc().collect::<String>();
+        let (mut rows, mut known, mut which) = (Vec::<Row>::new(), HashMap::<String, usize>::new(), Vec::new());
+        for (path, size) in &self.files {
+            let archive = !ends_with(&path.to_string_lossy(), ".fb2");
+            let n = if own(path, *size) {
+                rows.push(Row { name: self.shown(path), ..Default::default() });
+                rows.len() - 1
+            } else {
+                let key = if together { String::new() } else { top(path) };
+                *known.entry(key).or_insert_with_key(|key| {
+                    rows.push(Row { name: if key.is_empty() { root_name() } else { key.clone() }, folder: true, ..Default::default() });
+                    rows.len() - 1
+                })
+            };
+            if archive {
+                rows[n].archives += 1;
+            } else {
+                rows[n].books += 1;
+                rows[n].size += size;
+            }
+            which.push(n);
+        }
+        self.rows = rows;
+        which
+    }
+
+    /// Считает книги в архивах. Мелкие архивы одной папки открываются по нескольку сразу.
+    fn look_inside(&mut self, progress: &dyn Fn(&Source), stop: &dyn Fn() -> bool) -> bool {
+        if self.archives == 0 {
+            return true;
+        }
+        let which = self.make_rows();
+        let list: Vec<(usize, PathBuf, u64)> =
+            self.files.iter().zip(&which).filter(|((p, _), _)| !ends_with(&p.to_string_lossy(), ".fb2")).map(|((p, s), n)| (*n, p.clone(), *s)).collect();
+        // даже крошечный архив надо открыть, поэтому у каждого есть вес
+        let weight = |size: u64| (size + (200 << 10)) as f64;
+        let (all, mut done) = (list.iter().map(|f| weight(f.2)).sum::<f64>(), 0.0);
+        for same in list.chunk_by(|a, b| a.0 == b.0) {
+            self.current = same[0].0;
+            progress(self);
+            for part in same.chunks(16) {
+                if stop() {
+                    return false;
+                }
+                let found: Vec<_> = part.par_iter().map(|(_, path, _)| zip_books(path).map(|b| (b.len(), b.iter().map(|b| b.2).sum::<u64>()))).collect();
+                for ((n, path, size), found) in part.iter().zip(found) {
+                    // битый архив: при сортировке попадёт в ошибки
+                    let (books, unpacked) = found.as_ref().copied().unwrap_or((1, 0));
+                    self.books += books;
+                    self.size += unpacked;
+                    self.opened += 1;
+                    done += weight(*size);
+                    if found.is_err() {
+                        self.broken.push(self.shown(path));
+                    }
+                    let row = &mut self.rows[*n];
+                    row.opened += 1;
+                    match found {
+                        Ok(_) => (row.books, row.size) = (row.books + books, row.size + unpacked),
+                        Err(_) => row.broken += 1,
+                    }
+                }
+                self.share = (done / all) as f32;
+                progress(self);
+            }
+        }
+        true
     }
 
     pub fn alive(&self) -> bool {
@@ -323,11 +490,10 @@ impl Source {
             if ends_with(&path.to_string_lossy(), ".fb2") {
                 return vec![Item { name: shown, size: *size, place: Place::File(path.clone()) }];
             }
-            let mut z = match open_zip(path) {
-                Ok(z) => z,
+            let (z, books) = match open_zip(path).and_then(|z| Ok((z, zip_books(path)?))) {
+                Ok(both) => both,
                 Err(e) => return vec![Item { name: shown, size: 0, place: Place::Broken(e) }],
             };
-            let books = zip_books(&mut z);
             let path = Arc::new(path.clone());
             let item = |(index, inner, size)| Item {
                 name: format!("{shown}/{inner}"),
@@ -342,6 +508,60 @@ impl Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn archive(path: &Path, books: usize, names: &str) {
+        let mut z = zip::ZipWriter::new(File::create(path).unwrap());
+        for i in 0..books {
+            z.start_file(format!("{names} {i}.fb2"), zip::write::SimpleFileOptions::default()).unwrap();
+            io::Write::write_all(&mut z, "текст ".repeat(i + 1).as_bytes()).unwrap();
+        }
+        z.start_file("обложка.jpg", zip::write::SimpleFileOptions::default()).unwrap();
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn contents_are_listed_without_reading_books() {
+        let dir = std::env::temp_dir().join(format!("sorter-contents-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        archive(&dir.join("а.zip"), 300, "Книга");
+        let quick = zip_books(&dir.join("а.zip")).unwrap();
+        assert_eq!(quick, list_books(&mut open_zip(&dir.join("а.zip")).unwrap()));
+        assert_eq!(quick.len(), 300);
+        // книги читаются верно и после просмотра
+        let mut s = Source::new(&dir);
+        assert!(s.scan(&|_| {}, &|| false).unwrap());
+        let items: Vec<Item> = s.items().collect();
+        assert_eq!((items.len(), s.books, items[9].read().unwrap()), (300, 300, "текст ".repeat(10).into_bytes()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rows_are_few_and_steps_are_seen() {
+        let dir = std::env::temp_dir().join(format!("sorter-rows-{}", std::process::id()));
+        for folder in ["Мелочь/а", "Мелочь/б", "Книги"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        archive(&dir.join("один.zip"), 3, "К");
+        std::fs::write(dir.join("битый.zip"), "не архив").unwrap();
+        std::fs::write(dir.join("Книги/к.fb2"), "книга").unwrap();
+        let steps = std::cell::RefCell::new(Vec::new());
+        let scan = |s: &mut Source| s.scan(&|s| steps.borrow_mut().push((s.rows.len(), s.current, s.opened)), &|| false).unwrap();
+        let mut s = Source::new(&dir);
+        assert!(scan(&mut s));
+        let rows: Vec<_> = s.rows.iter().map(|r| (r.name.as_str(), r.folder, r.books, r.broken, r.ready())).collect();
+        assert_eq!(rows, [("битый.zip", false, 0, 1, true), ("один.zip", false, 3, 0, true), ("Книги", true, 1, 0, true)]);
+        assert_eq!((s.books, s.archives, s.broken.len(), s.share), (5, 2, 1, 1.0));
+        assert_eq!(steps.borrow()[steps.borrow().len() - 4..], [(3, 0, 0), (3, 0, 1), (3, 1, 1), (3, 1, 2)]);
+        // архивов много: вместо каждого — папка
+        for i in 0..60 {
+            archive(&dir.join(format!("Мелочь/{}/{i}.zip", if i % 2 == 0 { "а" } else { "б" })), 1, "К");
+        }
+        let mut s = Source::new(&dir);
+        assert!(scan(&mut s));
+        let rows: Vec<_> = s.rows.iter().map(|r| (r.name.as_str(), r.archives, r.books)).collect();
+        assert_eq!(rows[1..], [("Книги", 0, 1), ("Мелочь", 60, 60)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn both_listings_agree() {

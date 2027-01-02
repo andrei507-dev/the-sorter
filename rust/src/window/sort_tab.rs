@@ -4,8 +4,9 @@ use fb2sorter::genres::{self, shown};
 use fb2sorter::lang::{english, t};
 use fb2sorter::tr;
 use crate::look::Look;
+use crate::scan_list::{ScanList, View};
 use crate::settings::{self, Settings};
-use crate::{gb, open_path};
+use crate::{gb, open_path, spaced};
 use eframe::egui::{self, Align, Label, RichText, ScrollArea};
 use fb2sorter::sorting::{self, Options, Stats};
 use fb2sorter::source::{long_path, Source};
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 
 /// Сообщения рабочего потока.
 enum Msg {
-    Seen { folders: usize, books: usize, size: u64 },
+    Seen(Box<View>),
     Scanned(Option<Source>), // None — остановили во время просмотра
     Indexing(usize, usize),
     Progress { done: usize, bytes: u64, name: String },
@@ -69,6 +70,7 @@ pub struct SortTab {
     report: Option<PathBuf>,
     fraction: Option<f32>, // None — неизвестно, сколько всего работы
     job: Option<Job>,
+    scan: Option<ScanList>, // просматриваются архивы источника
     dialog: Option<Dialog>,
     last: Option<LastSort>, // итоги прошлой сортировки, видны, пока журнал пуст
     last_unsaved: bool,
@@ -120,6 +122,7 @@ impl SortTab {
             report: None,
             fraction: Some(0.0),
             job: None,
+            scan: None,
             dialog: None,
             last: set.get("last_sort").and_then(LastSort::parse),
             last_unsaved: false,
@@ -291,7 +294,14 @@ impl SortTab {
         });
         ui.add_space(8.0);
         if self.running() || self.fraction.is_some_and(|f| f > 0.0) {
-            look.bar(ui, self.fraction.unwrap_or(0.0), None);
+            match self.fraction {
+                Some(f) if self.scan.is_some() => {
+                    let f = ui.ctx().animate_value_with_time(egui::Id::unique(("scan bar", self.job.as_ref().map(|j| j.started))), f, 0.25);
+                    look.bar(ui, f, None);
+                }
+                Some(f) => look.bar(ui, f, None),
+                None => look.busy_bar(ui),
+            }
         }
         ui.horizontal(|ui| {
             if self.fraction.is_none() {
@@ -303,6 +313,12 @@ impl SortTab {
         if self.log.is_empty() && free {
             self.welcome(ui, look);
             return;
+        }
+        if let Some(scan) = self.scan.as_mut().filter(|_| !free) {
+            if scan.worth() {
+                look.card(ui).inner_margin(8.0).show(ui, |ui| scan.ui(ui, look));
+                return;
+            }
         }
         look.card(ui).inner_margin(8.0).show(ui, |ui| {
             ScrollArea::vertical().id_salt("log").auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
@@ -463,8 +479,14 @@ impl SortTab {
             let (source, stop) = (source.clone(), stop.clone());
             in_thread(ctx, move |send| {
                 let mut s = Source::new(&source);
+                // окну хватает двадцати снимков в секунду и ещё одного при переходе к новой строке,
+                // последний придёт вместе с итогом
+                let last = std::cell::Cell::new(None::<(Instant, usize)>);
                 let seen = |s: &Source| {
-                    let _ = send.send(Msg::Seen { folders: s.folders, books: s.books, size: s.size });
+                    if last.get().is_none_or(|(t, row)| row != s.current || t.elapsed() >= Duration::from_millis(50)) {
+                        last.set(Some((Instant::now(), s.current)));
+                        let _ = send.send(Msg::Seen(Box::new(View::of(s))));
+                    }
                 };
                 match s.scan(&seen, &|| stop.load(Ordering::Relaxed)) {
                     Ok(done) => Msg::Scanned(done.then_some(s)),
@@ -487,6 +509,7 @@ impl SortTab {
             need: 1,
         });
         self.fraction = None;
+        self.scan = None;
         self.status = t("Просматриваю источник…", "Scanning the source…").into();
     }
 
@@ -499,9 +522,23 @@ impl SortTab {
         while let Some(job) = &mut self.job {
             match job.messages.try_recv() {
                 Ok(Msg::Progress { done, bytes, name }) => last = Some((done, bytes, name)),
-                Ok(Msg::Seen { folders, books, size }) => {
+                Ok(Msg::Seen(view)) => {
                     let sec = job.started.elapsed().as_secs();
-                    if !job.stopping {
+                    let View { folders, books, size, .. } = *view;
+                    if view.inside() {
+                        self.fraction = Some(view.share);
+                        if !job.stopping {
+                            self.status = tr!(
+                                "Просматриваю архивы: {} из {} · найдено книг {} ({}), прошло {}:{:02}",
+                                "Scanning archives: {} of {} · books found {} ({}), elapsed {}:{:02}",
+                                spaced(view.opened), spaced(view.archives), spaced(books), gb(size as i64), sec / 60, sec % 60
+                            );
+                        }
+                        match &mut self.scan {
+                            Some(scan) => scan.update(*view),
+                            None => self.scan = Some(ScanList::new(*view)),
+                        }
+                    } else if !job.stopping {
                         self.status = tr!(
                             "Просматриваю источник: папок {folders}, найдено книг {books} ({}), прошло {}:{:02}",
                             "Scanning the source: folders {folders}, books found {books} ({}), elapsed {}:{:02}",
@@ -537,6 +574,9 @@ impl SortTab {
             }
         }
         if let (Some(job), Some((done, bytes, name))) = (&self.job, last) {
+            if self.scan.as_ref().is_some_and(ScanList::seen_enough) {
+                self.scan = None;
+            }
             self.fraction = Some(done as f32 / job.total.max(1) as f32);
             if job.stopping {
                 // не затираем «Останавливаю…»
@@ -577,6 +617,10 @@ impl SortTab {
             }
             return self.info(t("Сортировщик", "The Sorter"), text);
         }
+        if let Some(scan) = &mut self.scan {
+            scan.update(View::of(&source)); // последние галочки
+        }
+        self.fraction = None;
         let Some(job) = &mut self.job else { return };
         (job.total, job.need) = (source.books, source.size.max(1));
         let free = disk_space(&job.library).map(|(_, free, _)| free);
@@ -627,6 +671,12 @@ impl SortTab {
             "Source: {}\nLibrary: {}\nBooks found: {}\nUnpacked size (including junk): {}",
             job.source.display(), job.library.display(), source.books, gb(source.size as i64)
         );
+        if source.archives > 0 {
+            text += &tr!("\nАрхивов: {}", "\nArchives: {}", source.archives);
+            if !source.broken.is_empty() {
+                text += &tr!(", не открылось {}:\n{}", ", could not be opened {}:\n{}", source.broken.len(), first(&source.broken));
+            }
+        }
         if job.dry {
             text += t("\nПробный прогон, книги не копируются.", "\nDry run, books are not copied.");
         }

@@ -10,6 +10,7 @@ mod look;
 mod menu_bar;
 mod place;
 mod reader;
+mod scan_list;
 mod search;
 mod sift;
 mod settings;
