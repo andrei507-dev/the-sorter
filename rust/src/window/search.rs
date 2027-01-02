@@ -64,6 +64,12 @@ impl Search {
         self.list.show(books);
         if filter != Filter::default() {
             self.list.status = tr!("Найдено: {total}{first} ({ms} мс)", "Found: {total}{first} ({ms} ms)");
+            if total == 0 && !filter.query.trim().is_empty() {
+                self.list.hint = t(
+                    "Ничего не найдено. Если вы недавно сами положили книгу в папку библиотеки, нажмите «Обновить индекс».",
+                    "Nothing found. If you recently put the book into the library folder yourself, press “Update index”.",
+                );
+            }
             self.answered = true;
         }
         (self.letters, self.shown) = (letters, filter);

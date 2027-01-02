@@ -227,6 +227,19 @@ impl Look {
     }
 }
 
+impl Look {
+    /// Красный кружок с восклицательным знаком.
+    pub fn alarm(self, ui: &mut egui::Ui, color: Color32) -> egui::Response {
+        let h = ui.text_style_height(&TextStyle::Body) * 0.95;
+        let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(h), egui::Sense::hover());
+        let (c, s) = (rect.center(), h / 16.0);
+        ui.painter().circle_filled(c, h / 2.0, color);
+        ui.painter().line_segment([c - egui::vec2(0.0, 4.2 * s), c + egui::vec2(0.0, 1.0 * s)], egui::Stroke::new(2.2 * s, Color32::WHITE));
+        ui.painter().circle_filled(c + egui::vec2(0.0, 4.2 * s), 1.3 * s, Color32::WHITE);
+        response
+    }
+}
+
 /// На сколько точек шрифт крупнее (или мельче) обычного.
 pub fn font_step(set: &Settings) -> i32 {
     set.get("font_step").and_then(|s| s.parse().ok()).unwrap_or(0).clamp(-6, 20)

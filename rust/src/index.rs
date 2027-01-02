@@ -186,6 +186,10 @@ fn read_entry(f: &BookFile, path: String) -> Entry {
     read_entry_with(f, path, None)
 }
 
+/// Кто проверял библиотеку. На Mac пути в индексе записаны иначе, чем в Windows, поэтому внешний диск
+/// после другой системы надо проверить заново. Число меняется, если индекс станет хранить что-то новое.
+const CHECKED_BY: &str = if cfg!(windows) { "1 windows" } else { "1 unix" };
+
 /// Что изменилось при обновлении индекса.
 #[derive(Debug, Default)]
 pub struct Updated {
@@ -276,6 +280,27 @@ impl Index {
         &self.library
     }
 
+    /// Когда индекс в последний раз полностью сверили с папкой (секунды с 1970 года).
+    pub fn checked(&self) -> Result<Option<i64>> {
+        Ok(self.db.query_row("SELECT value FROM info WHERE key='checked'", [], |r| r.get(0)).optional()?)
+    }
+
+    /// Пора ли сверить индекс с папкой: этого ещё не делали, прошлая проверка не дошла до конца
+    /// или сортировка добавила книги, которых в индексе пока нет.
+    pub fn check_due(&self) -> Result<bool> {
+        let fresh = "SELECT EXISTS(SELECT 1 FROM info WHERE key='checked')
+                     AND EXISTS(SELECT 1 FROM info WHERE key='checked_by' AND value=?1)
+                     AND NOT EXISTS(SELECT 1 FROM info WHERE key='behind')";
+        Ok(!self.db.query_row(fresh, [CHECKED_BY], |r| r.get::<_, bool>(0))?)
+    }
+
+    /// Отмечает, что индекс отстал от папки, или снимает отметку.
+    pub fn set_behind(&self, behind: bool) -> Result<()> {
+        let sql = if behind { "INSERT OR REPLACE INTO info VALUES('behind', 1)" } else { "DELETE FROM info WHERE key='behind'" };
+        self.db.execute(sql, [])?;
+        Ok(())
+    }
+
     /// Исправляли ли книгу и какой она была.
     pub fn edit(&self, path: &str) -> Result<Option<Edit>> {
         let sql = format!("SELECT {EDIT} FROM edits WHERE path=?1");
@@ -346,6 +371,7 @@ impl Index {
     /// Сверяет индекс с папкой: читает новые и изменённые книги, убирает исчезнувшие.
     /// stop() -> true прерывает, остальное дочитается в следующий раз.
     pub fn update(&mut self, progress: &dyn Fn(usize, usize), stop: &dyn Fn() -> bool) -> Result<Updated> {
+        self.set_behind(true)?; // если проверка оборвётся, в следующий раз она пройдёт снова
         let mut known: HashMap<String, (f64, i64, Option<i64>, bool)> = HashMap::new();
         {
             let mut q = self.db.prepare("SELECT path, mtime, size, pages, lang IS NOT NULL FROM books")?;
@@ -376,8 +402,10 @@ impl Index {
         t.commit()?;
         // Книги читают все ядра, в индекс они попадают порциями. Между порциями файл свободен,
         // и окно может отметить книгу в «Избранном».
+        let mut whole = true;
         for part in todo.chunks(64) {
             if stop() {
+                whole = false;
                 break;
             }
             let rows: Vec<Entry> = part.par_iter().map(|(f, path, pages)| read_entry_with(f, path.clone(), *pages)).collect();
@@ -393,6 +421,11 @@ impl Index {
             "INSERT OR REPLACE INTO info SELECT 'total_size', COALESCE(SUM(size), 0) FROM books;
              PRAGMA wal_checkpoint(PASSIVE);",
         )?;
+        if whole {
+            let sql = "INSERT OR REPLACE INTO info VALUES('checked', CAST(strftime('%s','now') AS INTEGER)), ('checked_by', ?1)";
+            self.db.execute(sql, [CHECKED_BY])?;
+            self.set_behind(false)?;
+        }
         Ok(done)
     }
 

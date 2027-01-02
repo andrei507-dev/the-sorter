@@ -220,6 +220,9 @@ impl Library<'_> {
     fn load(&mut self, indexing: &dyn Fn(usize, usize), stop: &dyn Fn() -> bool) -> index::Result<()> {
         let mut ix = Index::open(self.root)?;
         ix.update(indexing, stop)?;
+        if !self.dry_run && !stop() {
+            ix.set_behind(true)?; // новые книги попадут в индекс при следующей проверке
+        }
         ix.load_genres()?;
         self.edits = ix.edited()?.into_iter().map(|(path, e)| (PathBuf::from(path), e)).collect();
         for (path, size, author, title) in ix.catalog()? {
@@ -613,6 +616,9 @@ pub fn run(
         Ok(())
     })?;
     lib.write_series(listing)?;
+    if !opt.dry_run && !lib.stats.stopped && lib.stats.copied + lib.stats.replaced == 0 {
+        Index::open(&root).and_then(|ix| ix.set_behind(false)).map_err(io::Error::other)?; // в папке ничего не изменилось
+    }
     if let Some(w) = report {
         w.finish()?;
     }

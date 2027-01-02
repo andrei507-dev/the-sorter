@@ -224,7 +224,13 @@ The Favorites, your book edits and the books you unticked in “Collect 18+” a
 If the index file is damaged or deleted, the program builds a new one and brings the marks back from the freshest backup. The damaged file stays next to it as “_индекс.sqlite.испорчен”, you can delete it.
 
 # Index
-To search quickly, the program keeps the list of books in a separate file, the index. It is updated automatically: right after sorting, and when the program opens the library. The progress is shown at the bottom right on any tab, and you can use the program meanwhile. Use the “Update index” button at the bottom right if you added or removed files in the library folder yourself while the program was open.
+To search quickly, the program keeps the list of books in a separate file, the index. It is updated automatically after sorting, editing and removing duplicates. The progress is shown at the bottom right on any tab, and you can use the program meanwhile.
+
+Did you add or remove books in the library folder yourself? Press “Update index” at the bottom right. Until then the search will not see the new books and may show the removed ones. It is better to add books by sorting: the program puts them into the right folders, leaves out duplicates and updates the index.
+
+On a normal start the program does not check the library, so that the drive stays free: on an external drive a check takes several minutes. It does so by itself when the library is opened for the first time, when the last check was not finished, before sorting, and after it if new books were added. An external drive that has been used on a computer with another system (Windows or Mac) is also checked again.
+
+A red sign next to the “Update index” button appears if the check failed or a book from the list is no longer in its place. Point at the sign or the button to see the reason and the time of the last check.
 
 === Favorites
 Your marked books are gathered here, the latest ones on top.
@@ -309,7 +315,7 @@ The file or archive is damaged or protected with a password. The other books are
 Windows needs a program that reads fb2. If you have none, the “Show in folder” button shows where the file is.
 
 # New books are missing from the search
-Open the Search tab and wait until “Index is ready” appears at the bottom right (it is shown for 10 seconds), or press “Update index”.
+If you put the books into the library folder yourself, press “Update index” at the bottom right and wait until “Index is ready” appears there (it is shown for 10 seconds). After sorting the index is updated by itself, you only need to wait until it finishes.
 
 # “Checking the library…” is shown at the bottom right
 The program compares the list of books with the files in the folder, which takes time in a large library. Then “Updating the search index” appears: the program is reading the new books. You can already search at this point. Only the very first index has to be waited for.

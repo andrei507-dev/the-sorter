@@ -139,6 +139,7 @@ pub struct BookList {
     marked: BTreeSet<usize>, // выбранные вместе с текущей: Ctrl, Shift
     anchor: usize,           // от какой строки тянется выбор с Shift
     pub status: String,
+    pub hint: &'static str, // почему список пуст, вместо «Выберите книгу в списке»
     scroll_to: Option<usize>,
     pub find: Option<String>, // какую книгу выбрать, когда список обновится
     sorted: Option<(usize, bool)>, // столбец и «в обратном порядке»
@@ -146,11 +147,12 @@ pub struct BookList {
 
 impl BookList {
     pub fn new(id: &'static str) -> Self {
-        BookList { id, books: Vec::new(), selected: None, marked: BTreeSet::new(), anchor: 0, status: String::new(), scroll_to: None, find: None, sorted: None }
+        BookList { id, books: Vec::new(), selected: None, marked: BTreeSet::new(), anchor: 0, status: String::new(), hint: "", scroll_to: None, find: None, sorted: None }
     }
 
     pub fn show(&mut self, books: Vec<Entry>) {
         self.books = books;
+        self.hint = "";
         self.sorted = None;
         self.to_start();
         if let Some(i) = self.find.as_ref().and_then(|p| self.books.iter().position(|b| b.path == *p)) {
@@ -287,7 +289,8 @@ impl BookList {
                         let id = (self.id, self.current().map(|b| b.path.as_str()));
                         ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| {
                             let Some(b) = self.current() else {
-                                ui.label(RichText::new(t("Выберите книгу в списке.", "Choose a book in the list.")).weak());
+                                let text = if self.hint.is_empty() { t("Выберите книгу в списке.", "Choose a book in the list.") } else { self.hint };
+                                ui.add(Label::new(RichText::new(text).weak()).wrap());
                                 return;
                             };
                             let mut title = RichText::new(format!("{} — {}", b.author, b.title)).strong();

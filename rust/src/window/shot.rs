@@ -1,6 +1,6 @@
 //! Снимок окна для проверки без мышки:
 //! --shot файл.bmp [--tab sort|favorites] [--query слова] [--genre жанр] [--series серия] [--look dark|light|usual] [--accent amber]
-//! [--start] начать сортировку, [--during] снять, не дожидаясь её конца, [--dry] пробный прогон, [--stop-after секунд] остановить, [--wait секунд] ждать до снимка,
+//! [--hover x,y] навести мышь, [--start] начать сортировку, [--during] снять, не дожидаясь её конца, [--dry] пробный прогон, [--stop-after секунд] остановить, [--wait секунд] ждать до снимка,
 //! [--lang en] язык, [--help-page] открыть справку, [--mark строк] выбрать несколько книг, [--edit] открыть «Исправить», [--new-genre название], [--right x,y] и щёлкнуть правой кнопкой, [--sift] открыть разбор «Прочего», [--adult] собрать «18+», [--dupes] убрать повторы, [--carry] и перенести книги, [--hide] скрыть «18+», [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
 
 use fb2sorter::lang::t;
@@ -83,6 +83,10 @@ impl Window {
     pub fn shot_click(&self, input: &mut egui::RawInput) {
         let Some(n) = self.shot.as_ref().map(|s| s.frames) else { return };
         let args: Vec<String> = std::env::args().collect();
+        let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)?.split_once(','));
+        if let Some((x, y)) = value("--hover").filter(|_| n == 1) {
+            input.events.push(egui::Event::PointerMoved(egui::pos2(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0))));
+        }
         let Some((x, y)) = args.iter().position(|a| a == "--right").and_then(|i| args.get(i + 1)?.split_once(',')) else { return };
         let pos = egui::pos2(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
         input.events.push(egui::Event::PointerMoved(pos));
@@ -139,7 +143,8 @@ impl Window {
             return;
         }
         shot.frames += 1;
-        if shot.frames == 20 {
+        let last = if std::env::args().any(|a| a == "--hover") { 120 } else { 20 }; // подсказка появляется не сразу
+        if shot.frames == last {
             let (path, ctx2) = (shot.path.clone(), ctx.clone());
             let _ = std::fs::write(path.with_extension("log"), self.sort.log());
             let save = egui::ScreenshotCallback::new(move |image| {

@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
-use worker::{Answer, Ask, Numbered};
+use worker::{Check, Answer, Ask, Numbered};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -61,6 +61,9 @@ struct Window {
     fav_list: BookList,
     favs: HashSet<String>,
     indexing: Option<(usize, usize)>,
+    checking: bool,       // библиотека сверяется с папкой, а не просто открывается
+    checked: Option<i64>, // когда сверили в последний раз
+    alarm: Option<String>, // почему пора нажать «Обновить индекс»
     index_note: Option<(String, Instant)>, // сообщение об индексе, видно 10 секунд
     stats: Option<(usize, Option<i64>)>,   // книг в библиотеке и сколько они занимают
     disk: Option<(PathBuf, Instant, String)>,
@@ -114,6 +117,9 @@ impl Window {
             fav_list: BookList::new("favorites"),
             favs: HashSet::new(),
             indexing: None,
+            checking: false,
+            checked: None,
+            alarm: None,
             index_note: None,
             stats: None,
             disk: None,
@@ -143,12 +149,13 @@ impl Window {
         let _ = self.ask.send(ask);
     }
 
-    /// Открывает библиотеку и сверяет её индекс с папкой.
-    fn open_library(&mut self, library: PathBuf) {
+    /// Открывает библиотеку. Индекс сверяется с папкой, только если он мог отстать или попросили кнопкой (always).
+    fn open_library(&mut self, library: PathBuf, always: bool) {
         self.number += 1;
         self.edit = None;
         self.sift = None;
         self.indexing = None;
+        (self.checking, self.checked, self.alarm) = (false, None, None);
         self.search.list.show(Vec::new());
         self.search.list.status = t("Открываю индекс…", "Opening the index…").into();
         self.fav_list.show(Vec::new());
@@ -156,12 +163,16 @@ impl Window {
         self.favs.clear();
         self.set.save(&[("library", library.display().to_string())]);
         // во время сортировки индекс обновляет она сама
-        let update = !self.sort.running();
-        if update && library.is_dir() {
+        let check = match always {
+            _ if self.sort.running() => Check::Never,
+            true => Check::Always,
+            false => Check::IfNeeded,
+        };
+        if check != Check::Never && library.is_dir() {
             self.indexing = Some((0, 0)); // сразу: сортировка не должна начаться одновременно
         }
         self.opened = library.clone();
-        self.send(Ask::Open { number: self.number, library, update });
+        self.send(Ask::Open { number: self.number, library, check });
     }
 
     fn receive(&mut self) {
@@ -170,7 +181,8 @@ impl Window {
                 continue; // это ещё про прежнюю библиотеку
             }
             match a {
-                Answer::Lists { count, size, sections, series, favs, edited } => {
+                Answer::Lists { count, size, sections, series, favs, edited, checked } => {
+                    self.checked = checked;
                     self.stats = Some((count, size));
                     let size = size.map_or(String::new(), |s| format!(", {}", gb(s)));
                     self.search.list.status = tr!("В библиотеке книг: {count}{size}, серий: {}", "Books in the library: {count}{size}, series: {}", series.len());
@@ -208,9 +220,11 @@ impl Window {
                     self.fav_list.show(books);
                 }
                 Answer::Favs(favs) => self.favs = favs,
-                Answer::Updating(done, total) => self.indexing = Some((done, total)),
+                Answer::NoCheck => self.indexing = None,
+                Answer::Updating(done, total) => (self.indexing, self.checking) = (Some((done, total)), true),
                 Answer::Updated(result) => {
-                    self.indexing = None;
+                    (self.indexing, self.checking) = (None, false);
+                    self.alarm = result.as_ref().err().map(|e| tr!("Проверить библиотеку не удалось: {e}", "The library could not be checked: {e}"));
                     let note = match result {
                         Ok(n) => tr!("Индекс готов, книг: {n}", "Index is ready, books: {n}"),
                         Err(e) => tr!("Ошибка индекса: {e}", "Index error: {e}"),
@@ -280,6 +294,9 @@ impl Window {
     fn act(&mut self, action: Action, book: Option<Entry>) {
         let Some(book) = book else { return };
         let path = self.opened.join(&book.path);
+        if !matches!(action, Action::ToggleFav | Action::Web) && !path.exists() {
+            return self.missing(&book);
+        }
         match action {
             Action::Open => open_path(&path),
             Action::ReadAloud => {
@@ -295,6 +312,34 @@ impl Window {
                 self.edit = Some(edit::EditBook::new(&list.chosen(), &self.edited, &self.opened));
             }
         }
+    }
+
+    /// Книга есть в индексе, а файла на месте нет.
+    fn missing(&mut self, book: &Entry) {
+        let text = if self.opened.is_dir() {
+            self.alarm = Some(tr!("Книги «{}» нет на прежнем месте. Похоже, папку библиотеки меняли вручную.", "“{}” is no longer in its place. The library folder seems to have been changed by hand.", book.title));
+            t("Этой книги нет на прежнем месте", "This book is no longer in its place")
+        } else {
+            t("Папка библиотеки недоступна. Подключён ли диск?", "The library folder is not available. Is the drive connected?")
+        };
+        let list = if self.tab == Tab::Favorites { &mut self.fav_list } else { &mut self.search.list };
+        list.status = text.into();
+    }
+
+    /// Подсказка у кнопки «Обновить индекс»: причина, если она есть, и когда проверяли.
+    fn renew_hint(&self) -> String {
+        let mut text = self.alarm.as_ref().map_or(String::new(), |a| format!("{a}\n\n"));
+        text += t("Нажмите, если сами добавили или убрали книги в папке библиотеки. После сортировки и «Исправить» это не нужно.", "Press it if you added or removed books in the library folder yourself. There is no need to after sorting or editing.");
+        if let Some(when) = self.checked.and_then(|s| chrono::DateTime::from_timestamp(s, 0)) {
+            let when = when.with_timezone(&chrono::Local);
+            let time = when.format("%H:%M");
+            text += &if when.date_naive() == chrono::Local::now().date_naive() {
+                tr!("\nПоследняя проверка: сегодня в {time}.", "\nLast check: today at {time}.")
+            } else {
+                tr!("\nПоследняя проверка: {}, {time}.", "\nLast check: {}, {time}.", when.format("%d.%m.%Y"))
+            };
+        }
+        text
     }
 
     // ------------------------------------------------------------ части окна
@@ -606,7 +651,7 @@ impl Window {
                 }
                 (Some(_), _) => {
                     ui.spinner();
-                    ui.label(t("Проверяю библиотеку…", "Checking the library…"));
+                    ui.label(if self.checking { t("Проверяю библиотеку…", "Checking the library…") } else { t("Открываю индекс…", "Opening the index…") });
                 }
                 (None, Some((note, _))) => {
                     ui.label(note);
@@ -615,7 +660,14 @@ impl Window {
                 _ if self.sort.running() || !self.opened.is_dir() => {}
                 _ => {
                     let button = ui.small_button(t("Обновить индекс", "Update index"));
-                    renew = button.on_hover_text(t("Нужно, если вы сами добавили или убрали книги в папке библиотеки", "Use this if you added or removed books in the library folder yourself")).clicked();
+                    renew = button.on_hover_text(self.renew_hint()).clicked();
+                    if self.alarm.is_some() {
+                        let red = if ui.visuals().dark_mode { egui::Color32::from_rgb(0xff, 0x6b, 0x5e) } else { egui::Color32::from_rgb(0xd0, 0x2b, 0x1f) };
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        self.look.alarm(ui, red).on_hover_text(self.renew_hint());
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.add_space(6.0);
+                    }
                 }
             }
             if !library_text.is_empty() {
@@ -624,7 +676,7 @@ impl Window {
             });
         });
         if renew {
-            self.open_library(self.opened.clone());
+            self.open_library(self.opened.clone(), true);
         }
     }
 
@@ -912,14 +964,14 @@ impl eframe::App for Window {
         self.hot_keys(&ctx);
         if let Some(library) = self.sort.tick(&ctx, self.indexing.is_some() || self.changing()) {
             self.disk = None;
-            self.open_library(library); // новые книги сразу видны в поиске
+            self.open_library(library, false); // новые книги сразу видны в поиске
         }
         // на «Сортировке» знакомую библиотеку тоже открываем сразу, чтобы внизу были её сведения;
         // пока путь только набирают, индекса там нет и ничего не открывается
         let library = self.sort.library_path();
         let known = library.join(fb2sorter::index::INDEX_NAME).is_file() && !self.sort.running();
         if (self.tab != Tab::Sort || known) && self.opened != library {
-            self.open_library(library);
+            self.open_library(library, false);
         }
         let side = if self.look.is_modern() { self.look.palette().side } else { "" };
         let mut top = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin { left: 10, right: 12, top: 0, bottom: 0 });

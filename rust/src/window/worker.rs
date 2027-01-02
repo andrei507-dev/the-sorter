@@ -17,8 +17,7 @@ use std::sync::Arc;
 
 /// Что окно просит у потока.
 pub enum Ask {
-    /// update: сверить индекс с папкой.
-    Open { number: u64, library: PathBuf, update: bool },
+    Open { number: u64, library: PathBuf, check: Check },
     Find(Filter),
     Favorites,
     Toggle(String),
@@ -34,11 +33,20 @@ pub enum Ask {
     Backup, // сохранить копию отметок сейчас
 }
 
+/// Сверять ли индекс с папкой: на внешнем диске это несколько минут.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Check {
+    Never,    // идёт сортировка, она сверяет сама
+    IfNeeded, // только если индекс мог отстать
+    Always,   // попросили кнопкой
+}
+
 pub enum Answer {
-    Lists { count: usize, size: Option<i64>, sections: Vec<(String, usize)>, series: Vec<(String, usize)>, favs: HashSet<String>, edited: HashSet<String> },
+    Lists { count: usize, size: Option<i64>, sections: Vec<(String, usize)>, series: Vec<(String, usize)>, favs: HashSet<String>, edited: HashSet<String>, checked: Option<i64> },
     Found { filter: Filter, books: Vec<Entry>, total: usize, letters: Vec<(String, usize)>, ms: u128 },
     Favorites(Vec<Entry>),
     Favs(HashSet<String>), // пути отмеченных книг
+    NoCheck, // индекс и так верный
     Updating(usize, usize),
     Updated(std::result::Result<usize, String>),
     Editing(usize, usize),
@@ -90,7 +98,7 @@ fn run(questions: Receiver<Ask>, mut out: Out) {
                 continue;
             }
             let done = match ask {
-                Ask::Open { number, library, update } => {
+                Ask::Open { number, library, check } => {
                     stop.store(true, Ordering::Relaxed); // прежнюю библиотеку больше не обновляем
                     stop = Arc::new(AtomicBool::new(false));
                     out.number = number;
@@ -101,9 +109,12 @@ fn run(questions: Receiver<Ask>, mut out: Out) {
                         }
                         lists(&ix, &out)?;
                         backup(ix.library().to_path_buf(), &out); // первая копия сразу, не дожидаясь изменений
+                        let due = check == Check::Always || check == Check::IfNeeded && ix.check_due()?;
                         index = Some(ix);
-                        if update {
+                        if due {
                             refresh(library, stop.clone(), out.clone());
+                        } else {
+                            out.send(Answer::NoCheck);
                         }
                         Ok(())
                     })
@@ -150,6 +161,7 @@ fn lists(ix: &Index, out: &Out) -> Result<()> {
         series: ix.series()?,
         favs: ix.fav_paths()?,
         edited: ix.edited_paths()?,
+        checked: ix.checked()?,
     });
     Ok(())
 }
@@ -285,9 +297,19 @@ mod tests {
         std::fs::write(dir.join("Проза/Солярис.fb2"), book).unwrap();
 
         let (ask, answers) = start(egui::Context::default());
-        ask.send(Ask::Open { number: 1, library: dir.clone(), update: true }).unwrap();
+        ask.send(Ask::Open { number: 1, library: dir.clone(), check: Check::IfNeeded }).unwrap();
         let n = wait(&answers, |a| if let Answer::Updated(n) = a { Some(n) } else { None });
         assert_eq!(n, Ok(1));
+        // второй раз проверять нечего, а по кнопке проверка идёт всегда
+        let checked = |a| match a {
+            Answer::NoCheck => Some(false),
+            Answer::Updated(_) => Some(true),
+            _ => None,
+        };
+        for (check, want) in [(Check::IfNeeded, false), (Check::Always, true), (Check::IfNeeded, false), (Check::Never, false)] {
+            ask.send(Ask::Open { number: 1, library: dir.clone(), check }).unwrap();
+            assert_eq!(wait(&answers, checked), want);
+        }
         ask.send(Ask::Find(Filter { query: "солярис".into(), ..Default::default() })).unwrap();
         let books = wait(&answers, |a| if let Answer::Found { books, .. } = a { Some(books) } else { None });
         assert_eq!(books.len(), 1);
