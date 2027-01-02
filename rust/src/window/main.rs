@@ -8,6 +8,7 @@ mod help;
 mod list;
 mod look;
 mod menu_bar;
+mod past;
 mod place;
 mod reader;
 mod scan_list;

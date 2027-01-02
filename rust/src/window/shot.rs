@@ -1,6 +1,6 @@
 //! Снимок окна для проверки без мышки:
 //! --shot файл.bmp [--tab sort|favorites] [--query слова] [--genre жанр] [--series серия] [--look dark|light|usual] [--accent amber]
-//! [--hover x,y] навести мышь, [--start] начать сортировку, [--during] снять, не дожидаясь её конца, [--dry] пробный прогон, [--stop-after секунд] остановить, [--wait секунд] ждать до снимка,
+//! [--hover x,y] навести мышь, [--history] открыть историю, [--find текст] и искать в ней, [--start] начать сортировку, [--during] снять, не дожидаясь её конца, [--dry] пробный прогон, [--stop-after секунд] остановить, [--wait секунд] ждать до снимка,
 //! [--lang en] язык, [--help-page] открыть справку, [--mark строк] выбрать несколько книг, [--edit] открыть «Исправить», [--new-genre название], [--right x,y] и щёлкнуть правой кнопкой, [--sift] открыть разбор «Прочего», [--adult] собрать «18+», [--dupes] убрать повторы, [--carry] и перенести книги, [--hide] скрыть «18+», [--colors] открыть выбор цветов, [--menu] показать содержимое меню «Вид».
 
 use fb2sorter::lang::t;
@@ -73,6 +73,11 @@ impl Window {
                 }
                 self.send(Ask::Find(self.search.filter.clone()));
             }
+        }
+        if args.iter().any(|a| a == "--history") {
+            let mut past = crate::past::Past::open(ctx, &self.sort.library_path());
+            past.find = value("--find").unwrap_or_default();
+            self.sort.past = Some(past);
         }
         if start {
             self.sort.start(ctx, &mut self.set, true);

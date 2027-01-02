@@ -8,6 +8,7 @@ pub mod entities;
 pub mod fb2;
 pub mod genres;
 mod guess;
+pub mod history;
 pub mod index;
 pub mod lang;
 pub mod names;

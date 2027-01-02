@@ -47,6 +47,13 @@ Next the program checks which books are already in the library. After that you s
 
 The bottom line of the window always shows the free space on the library drive. If there may not be enough, the program warns you before it starts.
 
+# Sorting history
+The “History…” button shows which folders and archives have already been added to this library. Sortings are on the left, the newest first; on the right is everything that was inside: how many books were added, were duplicates, were skipped or could not be read. At the top you can find an archive or a folder by name. Loose books are grouped by folder.
+
+If an archive with the same name and size was added before, you see it in the list while the source is scanned, and in the log. The program does not skip it by itself: duplicates stay out of the library anyway, and you can stop at any moment.
+
+The history is stored with the library and is included in the backups of marks. It is kept since version 1.24, dry runs are not recorded. A stopped sorting is marked “not finished”.
+
 === Dry run
 With “Dry run” ticked, the program goes through all the books but does not copy or replace anything.
 

@@ -4,10 +4,12 @@ use fb2sorter::genres::{self, shown};
 use fb2sorter::lang::{english, t};
 use fb2sorter::tr;
 use crate::look::Look;
+use crate::past::{self, Past};
 use crate::scan_list::{Outcome, ScanList, View};
 use crate::settings::{self, Settings};
 use crate::{gb, open_path, spaced};
 use eframe::egui::{self, Align, Label, RichText, ScrollArea};
+use fb2sorter::history::{self, Recorder};
 use fb2sorter::sorting::{self, Options, Stats};
 use fb2sorter::source::{long_path, Item, Source};
 use fb2sorter::{index, names, text};
@@ -25,7 +27,7 @@ enum Msg {
     Indexing(usize, usize),
     Progress { done: usize, bytes: u64, name: String, row: usize, outcome: Outcome },
     Listing(usize, usize), // книги разложены, обновляются списки серий
-    Done(Box<Stats>, Option<PathBuf>),
+    Done(Box<Stats>, Option<PathBuf>, Option<String>), // последнее — почему не записалась история
     Failed(String),
 }
 
@@ -72,6 +74,7 @@ pub struct SortTab {
     job: Option<Job>,
     scan: Option<ScanList>, // что просмотрено и разложено
     dialog: Option<Dialog>,
+    pub past: Option<Past>, // открыта история
     last: Option<LastSort>, // итоги прошлой сортировки, видны, пока журнал пуст
     last_unsaved: bool,
 }
@@ -124,6 +127,7 @@ impl SortTab {
             job: None,
             scan: None,
             dialog: None,
+            past: None,
             last: set.get("last_sort").and_then(LastSort::parse),
             last_unsaved: false,
         }
@@ -290,6 +294,10 @@ impl SortTab {
                         _ => self.info(t("Сортировщик", "The Sorter"), t("Такой папки пока нет.", "This folder does not exist yet.")),
                     }
                 }
+                let button = egui::Button::new(t("История…", "History…"));
+                if ui.add_enabled(free, button).on_hover_text(t("Какие папки и архивы уже добавлены в эту библиотеку", "Which folders and archives are already in this library")).clicked() {
+                    self.past = Some(Past::open(ui.ctx(), &self.library_path()));
+                }
             });
         });
         ui.add_space(8.0);
@@ -423,6 +431,9 @@ impl SortTab {
 
     /// Вопрос или сообщение поверх окна.
     pub fn dialogs(&mut self, ctx: &egui::Context, look: Look, set: &mut Settings) {
+        if self.past.as_mut().is_some_and(|p| p.ui(ctx, look)) {
+            self.past = None;
+        }
         let Some(mut dialog) = self.dialog.take() else { return };
         let answer = match &mut dialog {
             Dialog::Info { title, text } => modal(ctx, look, title, text, t("Понятно", "OK"), None),
@@ -477,9 +488,10 @@ impl SortTab {
         ]);
         let stop = Arc::new(AtomicBool::new(false));
         let messages = {
-            let (source, stop) = (source.clone(), stop.clone());
+            let (source, library, stop) = (source.clone(), library.clone(), stop.clone());
             in_thread(ctx, move |send| {
                 let mut s = Source::new(&source);
+                s.known = history::known(&library);
                 // окну хватает двадцати снимков в секунду и ещё одного при переходе к новой строке,
                 // последний придёт вместе с итогом
                 let last = std::cell::Cell::new(None::<(Instant, usize)>);
@@ -565,7 +577,13 @@ impl SortTab {
                     self.fraction = Some(done as f32 / total.max(1) as f32);
                     self.status = tr!("Книги разложены. Обновляю списки серий: папок {done} из {total}", "Books are in place. Updating series lists: folders {done} of {total}");
                 }
-                Ok(Msg::Done(stats, report)) => return self.finish(*stats, report),
+                Ok(Msg::Done(stats, report, lost)) => {
+                    let changed = self.finish(*stats, report);
+                    if let Some(e) = lost {
+                        self.write(&tr!("История сортировок не записалась: {e}", "The sorting history was not saved: {e}"));
+                    }
+                    return changed;
+                }
                 Ok(Msg::Failed(e)) => {
                     self.failed(e);
                     return None;
@@ -682,6 +700,15 @@ impl SortTab {
                 text += &tr!(", не открылось {}:\n{}", ", could not be opened {}:\n{}", source.broken.len(), first(&source.broken));
             }
         }
+        if !source.seen.is_empty() {
+            let lines: Vec<String> = (source.seen.iter())
+                .map(|(name, p)| {
+                    let part = if p.whole { "" } else { t(", не до конца", ", partly") };
+                    format!("{name} — {}{part}", past::day(p.id, false))
+                })
+                .collect();
+            text += &tr!("\nУже добавлялись раньше, архивов {}:\n{}", "\nAdded before, archives {}:\n{}", lines.len(), first(&lines));
+        }
         if job.dry {
             text += t("\nПробный прогон, книги не копируются.", "\nDry run, books are not copied.");
         }
@@ -691,11 +718,13 @@ impl SortTab {
             text += &tr!("\nБерём жанры: {}", "\nGenres to take: {}", v.join(", "));
         }
         job.started = Instant::now();
-        let (library, stop) = (job.library.clone(), job.stop.clone());
+        let (from, library, stop) = (job.source.clone(), job.library.clone(), job.stop.clone());
         let opt = Options { dry_run: job.dry, min_pages: job.min_pages, sections: job.sections.clone() };
         job.messages = in_thread(ctx, move |send| {
             let indexing = |done, total| drop(send.send(Msg::Indexing(done, total)));
             let before = std::cell::Cell::new([0, 0, source.errors.len()]);
+            // пробный прогон ничего не добавляет, в истории ему нечего делать
+            let history = std::cell::RefCell::new((!opt.dry_run).then(|| Recorder::new(&library, &from, &source)));
             let progress = |s: &Stats, item: &Item| {
                 // что прибавилось в итогах, то с этой книгой и случилось
                 let now = [s.copied + s.replaced, s.already + s.duplicates + s.same_edition, s.errors];
@@ -706,11 +735,17 @@ impl SortTab {
                     Some(_) => Outcome::Repeat,
                     None => Outcome::Skipped,
                 };
+                if let Some(h) = history.borrow_mut().as_mut() {
+                    h.book(item, outcome);
+                }
                 let _ = send.send(Msg::Progress { done: s.total, bytes: s.bytes_total, name: item.name.clone(), row: item.row, outcome });
             };
             let listing = |done, total| drop(send.send(Msg::Listing(done, total)));
-            match sorting::run(&source, &library, &opt, &indexing, &progress, &listing, &|| stop.load(Ordering::Relaxed)) {
-                Ok((stats, report)) => Msg::Done(Box::new(stats), report),
+            let done = sorting::run(&source, &library, &opt, &indexing, &progress, &listing, &|| stop.load(Ordering::Relaxed));
+            let whole = done.as_ref().is_ok_and(|(s, _)| !s.stopped);
+            let lost = history.take().and_then(|h| h.finish(whole));
+            match done {
+                Ok((stats, report)) => Msg::Done(Box::new(stats), report, lost),
                 Err(e) => Msg::Failed(e.to_string()),
             }
         });

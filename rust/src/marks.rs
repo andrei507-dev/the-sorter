@@ -1,7 +1,8 @@
-//! Запасные копии ваших отметок: «Избранное», исправления книг и снятые галочки «18+».
+//! Запасные копии ваших отметок: «Избранное», исправления книг и снятые галочки «18+», а с ними история сортировок.
 //! Список книг для поиска программа всегда соберёт заново, а эти отметки взять больше неоткуда.
 //! Копия лежит рядом с индексом, а по желанию ещё и во второй папке, хоть сетевой. Хранятся три последние, по одной в день.
 
+use crate::history;
 use crate::index::{self, Index, INDEX_NAME};
 use crate::lang::t;
 use crate::source::long_path;
@@ -65,7 +66,7 @@ fn save_to(db: &Connection, dir: &Path, library: &Path) -> Result<()> {
     let _ = std::fs::remove_file(&tmp);
     db.execute("ATTACH DATABASE ?1 AS m", [plain(&tmp)])?;
     let written = (|| -> rusqlite::Result<()> {
-        for table in TABLES {
+        for table in TABLES.iter().chain(&history::TABLES) {
             db.execute_batch(&format!("CREATE TABLE m.{table} AS SELECT * FROM main.{table}"))?;
         }
         db.execute_batch("CREATE TABLE m.info(key TEXT PRIMARY KEY, value)")?;
@@ -134,7 +135,7 @@ pub fn restore(ix: &Index) -> Result<usize> {
     db.execute("ATTACH DATABASE ?1 AS m", [plain(path)])?;
     let copied = (|| -> rusqlite::Result<usize> {
         let mut n = 0;
-        for table in TABLES {
+        for table in TABLES.iter().chain(&history::TABLES) {
             // копию могла сделать прежняя версия, в которой столбцов было меньше
             let columns = |schema: &str| -> rusqlite::Result<Vec<String>> {
                 let mut q = db.prepare(&format!("SELECT name FROM {schema}.pragma_table_info('{table}')"))?;
@@ -147,7 +148,10 @@ pub fn restore(ix: &Index) -> Result<usize> {
                 continue;
             }
             let list = both.join(", ");
-            n += db.execute(&format!("INSERT OR IGNORE INTO main.{table}({list}) SELECT {list} FROM m.{table}"), [])?;
+            let back = db.execute(&format!("INSERT OR IGNORE INTO main.{table}({list}) SELECT {list} FROM m.{table}"), [])?;
+            if TABLES.contains(table) {
+                n += back; // история сортировок возвращается молча
+            }
         }
         Ok(n)
     })();

@@ -241,6 +241,7 @@ impl Index {
              CREATE TABLE IF NOT EXISTS not_adult(path TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS info(key TEXT PRIMARY KEY, value);",
         )?;
+        db.execute_batch(crate::history::SCHEMA)?;
         let has_pages = db.prepare("SELECT 1 FROM pragma_table_info('books') WHERE name='pages'")?.exists([])?;
         if !has_pages {
             db.execute_batch("ALTER TABLE books ADD COLUMN pages INTEGER")?;

@@ -3,6 +3,7 @@
 use crate::look::{accent, Look};
 use crate::{gb, spaced};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, ScrollArea, Stroke};
+pub use fb2sorter::history::Outcome;
 use fb2sorter::lang::t;
 use fb2sorter::source::{Row, Source};
 use fb2sorter::tr;
@@ -37,15 +38,6 @@ impl View {
     pub fn inside(&self) -> bool {
         !self.rows.is_empty()
     }
-}
-
-/// Чем кончилось дело с книгой.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Outcome {
-    Added,
-    Repeat,
-    Skipped,
-    Error,
 }
 
 /// Книги одной строки, с которыми уже разобрались.
@@ -155,12 +147,7 @@ impl ScanList {
         let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
         let active = n == self.view.current && !ready;
         let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-        let dark = ui.visuals().dark_mode;
-        let (good, bad) = if dark {
-            (Color32::from_rgb(0x7f, 0xd1, 0xa8), Color32::from_rgb(0xf0, 0x8a, 0x80))
-        } else {
-            (Color32::from_rgb(0x1d, 0x7a, 0x4f), Color32::from_rgb(0xb8, 0x3a, 0x2e))
-        };
+        let (good, bad) = colors(ui);
         let mark = if look.is_modern() { accent().color } else { ui.visuals().selection.stroke.color };
         if active {
             let back = rect.shrink2(egui::vec2(0.0, 1.0));
@@ -176,18 +163,14 @@ impl ScanList {
         let size = height - 12.0;
         let center = egui::pos2(rect.left() + 10.0 + size / 2.0, rect.center().y);
         let broken = !r.folder && r.broken > 0;
-        let s = size / 16.0;
-        let at = |x: f32, y: f32| center + egui::vec2(x * s, y * s);
         if active {
             egui::Spinner::new().size(size * 0.8).color(mark).paint_at(ui, Rect::from_center_size(center, egui::Vec2::splat(size * 0.8)));
         } else if broken {
-            let line = Stroke::new(2.0 * s, bad);
-            ui.painter().line_segment([at(-4.0, -4.0), at(4.0, 4.0)], line);
-            ui.painter().line_segment([at(4.0, -4.0), at(-4.0, 4.0)], line);
+            paint_mark(ui, center, size, Mark::Cross, bad);
         } else if ready {
-            ui.painter().add(egui::Shape::line(vec![at(-5.5, 0.5), at(-1.5, 4.5), at(6.0, -4.5)], Stroke::new(2.0 * s, good)));
+            paint_mark(ui, center, size, Mark::Check, good);
         } else {
-            ui.painter().circle_filled(center, 1.8 * s, weak.gamma_multiply(0.6));
+            paint_mark(ui, center, size, Mark::Dot, weak);
         }
 
         let font = FontId::proportional(ui.text_style_height(&egui::TextStyle::Body) * 0.78);
@@ -208,7 +191,7 @@ impl ScanList {
             }
             (note, if r.broken > 0 { bad } else { weak })
         };
-        let note = ui.painter().text(egui::pos2(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, note, font, color);
+        let note = ui.painter().text(egui::pos2(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, note, font.clone(), color);
 
         let left = rect.left() + 20.0 + size;
         let name = if r.folder { tr!("Папка «{}»", "Folder “{}”", r.name) } else { r.name.clone() };
@@ -216,12 +199,66 @@ impl ScanList {
         let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), egui::TextStyle::Body.resolve(ui.style()), color);
         job.wrap = egui::text::TextWrapping::truncate_at_width((note.left() - left - 16.0).max(40.0));
         let galley = ui.painter().layout_job(job);
-        let cut = galley.elided;
+        let (cut, right) = (galley.elided, left + galley.size().x);
         ui.painter().galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, color);
-        if cut {
-            response.on_hover_text(name);
+        let mut hint = if cut { name } else { String::new() };
+        if let Some(past) = past_note(r) {
+            let tag = ui.painter().layout_no_wrap(past.clone(), font, mark);
+            let place = Rect::from_min_size(egui::pos2(right + 12.0, rect.center().y - tag.size().y / 2.0 - 2.0), tag.size() + egui::vec2(14.0, 4.0));
+            if place.right() + 12.0 < note.left() {
+                ui.painter().rect_filled(place, 5.0, mark.gamma_multiply(0.16));
+                ui.painter().galley(place.min + egui::vec2(7.0, 2.0), tag, mark);
+            } else {
+                hint += if hint.is_empty() { "" } else { "\n" };
+                hint += &past; // пометка не поместилась
+            }
+        }
+        if !hint.is_empty() {
+            response.on_hover_text(hint);
         }
     }
+}
+
+/// Зелёный и красный, видные на фоне окна.
+pub fn colors(ui: &egui::Ui) -> (Color32, Color32) {
+    if ui.visuals().dark_mode {
+        (Color32::from_rgb(0x7f, 0xd1, 0xa8), Color32::from_rgb(0xf0, 0x8a, 0x80))
+    } else {
+        (Color32::from_rgb(0x1d, 0x7a, 0x4f), Color32::from_rgb(0xb8, 0x3a, 0x2e))
+    }
+}
+
+pub enum Mark {
+    Check,
+    Cross,
+    Dot,
+}
+
+pub fn paint_mark(ui: &egui::Ui, center: egui::Pos2, size: f32, mark: Mark, color: Color32) {
+    let s = size / 16.0;
+    let at = |x: f32, y: f32| center + egui::vec2(x * s, y * s);
+    let line = Stroke::new(2.0 * s, color);
+    match mark {
+        Mark::Check => drop(ui.painter().add(egui::Shape::line(vec![at(-5.5, 0.5), at(-1.5, 4.5), at(6.0, -4.5)], line))),
+        Mark::Cross => {
+            ui.painter().line_segment([at(-4.0, -4.0), at(4.0, 4.0)], line);
+            ui.painter().line_segment([at(4.0, -4.0), at(-4.0, 4.0)], line);
+        }
+        Mark::Dot => drop(ui.painter().circle_filled(center, 1.8 * s, color.gamma_multiply(0.6))),
+    }
+}
+
+/// «уже добавлялся 02.01.2027»
+fn past_note(r: &Row) -> Option<String> {
+    let past = r.past?;
+    let when = crate::past::day(past.id, false);
+    Some(if r.folder {
+        tr!("уже добавлялись: {} из {}", "added before: {} of {}", spaced(r.seen), spaced(r.archives))
+    } else if past.whole {
+        tr!("уже добавлялся {when}", "already added {when}")
+    } else {
+        tr!("добавлялся {when}, не до конца", "partly added {when}")
+    })
 }
 
 /// Сколько книг строки дойдёт до сортировки: неоткрывшийся архив считается за одну.
@@ -234,11 +271,16 @@ fn result(r: &Row, tally: Tally, dry: bool) -> String {
     if tally.done == 0 {
         return tr!("книг {}", "books {}", spaced(r.books));
     }
-    let [added, repeats, skipped, errors] = tally.of;
-    let mut parts = Vec::new();
+    let counts = counts(tally.of, dry);
     if tally.done < items(r) {
-        parts.push(tr!("{} из {}", "{} of {}", spaced(tally.done), spaced(items(r))));
+        return tr!("{} из {} · {counts}", "{} of {} · {counts}", spaced(tally.done), spaced(items(r)));
     }
+    counts
+}
+
+/// «повторов 100 · добавлено 1 100»
+pub fn counts([added, repeats, skipped, errors]: [usize; 4], dry: bool) -> String {
+    let mut parts = Vec::new();
     if errors > 0 {
         parts.push(tr!("ошибок {}", "errors {}", spaced(errors)));
     }

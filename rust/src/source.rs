@@ -1,5 +1,6 @@
 //! Откуда берём книги: папка с подпапками, архив zip или один файл fb2. Только чтение.
 
+use crate::history::{self, Known, Part, Past};
 use crate::tr;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -239,6 +240,8 @@ pub struct Item {
     pub size: u64,
     /// Строка списка в окне, к которой относится книга.
     pub row: usize,
+    /// Номер файла источника, в котором лежит книга.
+    pub file: usize,
     place: Place,
 }
 
@@ -273,7 +276,7 @@ impl Item {
             Place::Zip { path, index, .. } => Place::Zip { path: path.clone(), index: *index, archive: None },
             other => other.clone(),
         };
-        Item { name: self.name.clone(), size: self.size, row: self.row, place }
+        Item { name: self.name.clone(), size: self.size, row: self.row, file: self.file, place }
     }
 }
 
@@ -299,6 +302,9 @@ pub struct Row {
     pub broken: usize,
     pub books: usize,
     pub size: u64,
+    /// Сколько архивов уже добавляли раньше и когда добавили последний.
+    pub seen: usize,
+    pub past: Option<Past>,
 }
 
 impl Row {
@@ -328,6 +334,10 @@ pub struct Source {
     pub rows: Vec<Row>,
     pub current: usize,
     row_of: Vec<usize>, // строка каждого файла
+    inside: Vec<usize>, // книг в каждом файле
+    /// Что уже добавляли в эту библиотеку, и какие из таких архивов нашлись в источнике.
+    pub known: Known,
+    pub seen: Vec<(String, Past)>,
     /// Какая часть архивов просмотрена, с учётом их размера.
     pub share: f32,
 }
@@ -338,7 +348,7 @@ fn ends_with(name: &str, ext: &str) -> bool {
 
 impl Source {
     pub fn new(src: &Path) -> Self {
-        Source { root: long_path(src), files: vec![], errors: vec![], folders: 0, books: 0, size: 0, archives: 0, opened: 0, broken: vec![], rows: vec![], current: 0, row_of: vec![], share: 0.0 }
+        Source { root: long_path(src), files: vec![], errors: vec![], folders: 0, books: 0, size: 0, archives: 0, opened: 0, broken: vec![], rows: vec![], current: 0, row_of: vec![], inside: vec![], known: Known::new(), seen: vec![], share: 0.0 }
     }
 
     /// Путь внутри папки: по нему книгу легко найти среди многих подпапок.
@@ -435,7 +445,36 @@ impl Source {
             }
             which.push(n);
         }
-        (self.rows, self.row_of) = (rows, which);
+        for (n, (path, size)) in self.files.iter().enumerate() {
+            let name = self.shown(path);
+            if let Some(past) = self.known.get(&history::key(&name, *size)) {
+                let row = &mut rows[which[n]];
+                row.seen += 1;
+                row.past = row.past.filter(|p| p.id > past.id).or(Some(*past));
+                self.seen.push((name, *past));
+            }
+        }
+        (self.rows, self.row_of, self.inside) = (rows, which, vec![1; self.files.len()]);
+    }
+
+    /// Из чего состоит источник, для истории: каждый архив отдельно, а книги россыпью и «книга.fb2.zip» — по папкам.
+    /// Второй ответ — часть каждого файла.
+    pub fn parts(&self) -> (Vec<Part>, Vec<usize>) {
+        let (mut parts, mut folders, mut which) = (Vec::<Part>::new(), HashMap::new(), Vec::new());
+        for (n, (path, size)) in self.files.iter().enumerate() {
+            let row = &self.rows[self.row_of[n]];
+            let name = path.to_string_lossy();
+            let alone = !ends_with(&name, ".fb2") && (!row.folder || !ends_with(&name, ".fb2.zip"));
+            let mut add = |name, folder| {
+                parts.push(Part { name, folder, ..Default::default() });
+                parts.len() - 1
+            };
+            let i = if alone { add(self.shown(path), false) } else { *folders.entry(self.row_of[n]).or_insert_with(|| add(row.name.clone(), true)) };
+            parts[i].size += size;
+            parts[i].books += self.inside[n];
+            which.push(i);
+        }
+        (parts, which)
     }
 
     /// Считает книги в архивах. Мелкие архивы одной папки открываются по нескольку сразу.
@@ -444,8 +483,10 @@ impl Source {
         if self.archives == 0 {
             return true;
         }
-        let list: Vec<(usize, PathBuf, u64)> =
-            self.files.iter().zip(&self.row_of).filter(|((p, _), _)| !ends_with(&p.to_string_lossy(), ".fb2")).map(|((p, s), n)| (*n, p.clone(), *s)).collect();
+        let list: Vec<(usize, PathBuf, u64, usize)> = (self.files.iter().enumerate())
+            .filter(|(_, (p, _))| !ends_with(&p.to_string_lossy(), ".fb2"))
+            .map(|(i, (p, s))| (self.row_of[i], p.clone(), *s, i))
+            .collect();
         // даже крошечный архив надо открыть, поэтому у каждого есть вес
         let weight = |size: u64| (size + (200 << 10)) as f64;
         let (all, mut done) = (list.iter().map(|f| weight(f.2)).sum::<f64>(), 0.0);
@@ -456,10 +497,11 @@ impl Source {
                 if stop() {
                     return false;
                 }
-                let found: Vec<_> = part.par_iter().map(|(_, path, _)| zip_books(path).map(|b| (b.len(), b.iter().map(|b| b.2).sum::<u64>()))).collect();
-                for ((n, path, size), found) in part.iter().zip(found) {
+                let found: Vec<_> = part.par_iter().map(|(_, path, ..)| zip_books(path).map(|b| (b.len(), b.iter().map(|b| b.2).sum::<u64>()))).collect();
+                for ((n, path, size, file), found) in part.iter().zip(found) {
                     // битый архив: при сортировке попадёт в ошибки
                     let (books, unpacked) = found.as_ref().copied().unwrap_or((1, 0));
+                    self.inside[*file] = books;
                     self.books += books;
                     self.size += unpacked;
                     self.opened += 1;
@@ -491,17 +533,18 @@ impl Source {
             let row = self.row_of.get(n).copied().unwrap_or(0);
             let shown = self.shown(path);
             if ends_with(&path.to_string_lossy(), ".fb2") {
-                return vec![Item { name: shown, size: *size, row, place: Place::File(path.clone()) }];
+                return vec![Item { name: shown, size: *size, row, file: n, place: Place::File(path.clone()) }];
             }
             let (z, books) = match open_zip(path).and_then(|z| Ok((z, zip_books(path)?))) {
                 Ok(both) => both,
-                Err(e) => return vec![Item { name: shown, size: 0, row, place: Place::Broken(e) }],
+                Err(e) => return vec![Item { name: shown, size: 0, row, file: n, place: Place::Broken(e) }],
             };
             let path = Arc::new(path.clone());
             let item = |(index, inner, size)| Item {
                 name: format!("{shown}/{inner}"),
                 size,
                 row,
+                file: n,
                 place: Place::Zip { path: path.clone(), index, archive: Some(z.clone()) },
             };
             books.into_iter().map(item).collect()
