@@ -672,7 +672,14 @@ impl Window {
                 }
             }
             if !library_text.is_empty() {
-                ui.label(RichText::new(library_text).weak());
+                let library = self.sort.library_path();
+                if library.is_dir() {
+                    if folder_link(ui, &library_text).clicked() {
+                        open_path(&library);
+                    }
+                } else {
+                    ui.label(RichText::new(library_text).weak());
+                }
             }
             });
         });
@@ -1059,6 +1066,19 @@ fn open_path(path: &Path) {
 #[cfg(not(windows))]
 fn show_in_folder(path: &Path) {
     let _ = Command::new("open").arg("-R").arg(path).spawn();
+}
+
+/// Сведения о библиотеке: под мышкой строка светлеет, а щелчок показывает папку.
+fn folder_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let galley = egui::WidgetText::from(RichText::new(text)).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Body);
+    let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::click());
+    let color = if response.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+    ui.painter().galley_with_override_text_color(rect.min, galley, color);
+    if response.hovered() {
+        ui.painter().hline(rect.x_range(), rect.bottom(), egui::Stroke::new(1.0, color));
+    }
+    let hint = if cfg!(windows) { t("Показать папку библиотеки в Проводнике", "Show the library folder in Explorer") } else { t("Показать папку библиотеки в Finder", "Show the library folder in Finder") };
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint)
 }
 
 /// Значок окна: самая большая картинка из icon.ico.

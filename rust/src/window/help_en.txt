@@ -37,7 +37,7 @@ The “Choose…” button opens a list of sections with checkboxes. Only the ti
 # Buttons
 - “Sort”: start working.
 - “Stop”: finish after the current book. Books already placed stay there, and next time the program will recognise and skip them.
-- “Open library”: show the library folder in Explorer.
+- “History…”: which folders and archives have already been added to this library.
 - “Open report”: available after a dry run.
 
 # What you see while it works
@@ -45,7 +45,7 @@ First the program goes through the source folders: the counter grows, and a shor
 
 Next the program checks which books are already in the library. After that you see a bar with the number of books and the approximate time left, and the same list shows how many books from each archive or folder have been added, how many were duplicates, skipped or could not be read. The line of the current archive gradually fills with color. In a dry run it says “new” instead of “added”. When all the books are in place, the same bar fills once more: the program is updating the series lists in the authors' folders. When the work is finished, the log takes the place of the list: totals, replacements and books that could not be read. You can copy text from the log: select it and press Ctrl+C. To copy all of it, right-click and choose “Copy the whole log”.
 
-The bottom line of the window always shows the free space on the library drive. If there may not be enough, the program warns you before it starts.
+The bottom line of the window always shows the free space on the library drive. Click this text to open the library folder in Explorer, or in Finder on a Mac. Previous versions of books (the “_Заменённые” folder) and dry run reports are there too. If there may not be enough, the program warns you before it starts.
 
 # Sorting history
 The “History…” button shows which folders and archives have already been added to this library. Sortings are on the left, the newest first; on the right is everything that was inside: how many books were added, were duplicates, were skipped or could not be read. At the top you can find an archive or a folder by name. Loose books are grouped by folder.

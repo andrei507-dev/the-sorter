@@ -288,12 +288,6 @@ impl SortTab {
                 if ui.add_enabled(self.report.is_some(), egui::Button::new(t("Открыть отчёт", "Open report"))).clicked() {
                     self.report.iter().for_each(|p| open_path(p));
                 }
-                if ui.button(t("Открыть библиотеку", "Open library")).clicked() {
-                    match self.library_path() {
-                        p if p.is_dir() => open_path(&p),
-                        _ => self.info(t("Сортировщик", "The Sorter"), t("Такой папки пока нет.", "This folder does not exist yet.")),
-                    }
-                }
                 let button = egui::Button::new(t("История…", "History…"));
                 if ui.add_enabled(free, button).on_hover_text(t("Какие папки и архивы уже добавлены в эту библиотеку", "Which folders and archives are already in this library")).clicked() {
                     self.past = Some(Past::open(ui.ctx(), &self.library_path()));
