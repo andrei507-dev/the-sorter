@@ -63,7 +63,7 @@ fn duplicates_go_aside() {
     let mut source = Source::new(&src);
     source.scan(&|_| {}, &|| false).unwrap();
     let opt = sorting::Options { dry_run: false, min_pages: 0, sections: None };
-    let s = sorting::run(&source, &lib, &opt, &|_, _| {}, &|_, _, _| {}, &|_, _| {}, &|| false).unwrap().0;
+    let s = sorting::run(&source, &lib, &opt, &|_, _| {}, &|_, _| {}, &|_, _| {}, &|| false).unwrap().0;
     assert_eq!(s.replaced, 1);
     assert!(s.swaps[0].contains("новее версия файла") || s.swaps[0].contains("newer file version"));
     assert!(std::fs::read_to_string(shelf.join("Непобедимый.fb2")).unwrap().contains("<version>3.0"));

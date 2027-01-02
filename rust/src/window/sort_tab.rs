@@ -4,12 +4,12 @@ use fb2sorter::genres::{self, shown};
 use fb2sorter::lang::{english, t};
 use fb2sorter::tr;
 use crate::look::Look;
-use crate::scan_list::{ScanList, View};
+use crate::scan_list::{Outcome, ScanList, View};
 use crate::settings::{self, Settings};
 use crate::{gb, open_path, spaced};
 use eframe::egui::{self, Align, Label, RichText, ScrollArea};
 use fb2sorter::sorting::{self, Options, Stats};
-use fb2sorter::source::{long_path, Source};
+use fb2sorter::source::{long_path, Item, Source};
 use fb2sorter::{index, names, text};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ enum Msg {
     Seen(Box<View>),
     Scanned(Option<Source>), // None — остановили во время просмотра
     Indexing(usize, usize),
-    Progress { done: usize, bytes: u64, name: String },
+    Progress { done: usize, bytes: u64, name: String, row: usize, outcome: Outcome },
     Listing(usize, usize), // книги разложены, обновляются списки серий
     Done(Box<Stats>, Option<PathBuf>),
     Failed(String),
@@ -70,7 +70,7 @@ pub struct SortTab {
     report: Option<PathBuf>,
     fraction: Option<f32>, // None — неизвестно, сколько всего работы
     job: Option<Job>,
-    scan: Option<ScanList>, // просматриваются архивы источника
+    scan: Option<ScanList>, // что просмотрено и разложено
     dialog: Option<Dialog>,
     last: Option<LastSort>, // итоги прошлой сортировки, видны, пока журнал пуст
     last_unsaved: bool,
@@ -295,7 +295,8 @@ impl SortTab {
         ui.add_space(8.0);
         if self.running() || self.fraction.is_some_and(|f| f > 0.0) {
             match self.fraction {
-                Some(f) if self.scan.is_some() => {
+                // при просмотре доли приходят рывками, по целому архиву
+                Some(f) if self.job.as_ref().is_some_and(|j| matches!(j.phase, Phase::Scan)) => {
                     let f = ui.ctx().animate_value_with_time(egui::Id::unique(("scan bar", self.job.as_ref().map(|j| j.started))), f, 0.25);
                     look.bar(ui, f, None);
                 }
@@ -316,7 +317,7 @@ impl SortTab {
         }
         if let Some(scan) = self.scan.as_mut().filter(|_| !free) {
             if scan.worth() {
-                look.card(ui).inner_margin(8.0).show(ui, |ui| scan.ui(ui, look));
+                look.card(ui).inner_margin(8.0).show(ui, |ui| scan.ui(ui, look, self.dry));
                 return;
             }
         }
@@ -521,7 +522,12 @@ impl SortTab {
         let mut last = None;
         while let Some(job) = &mut self.job {
             match job.messages.try_recv() {
-                Ok(Msg::Progress { done, bytes, name }) => last = Some((done, bytes, name)),
+                Ok(Msg::Progress { done, bytes, name, row, outcome }) => {
+                    if let Some(scan) = &mut self.scan {
+                        scan.book(row, outcome);
+                    }
+                    last = Some((done, bytes, name));
+                }
                 Ok(Msg::Seen(view)) => {
                     let sec = job.started.elapsed().as_secs();
                     let View { folders, books, size, .. } = *view;
@@ -574,15 +580,13 @@ impl SortTab {
             }
         }
         if let (Some(job), Some((done, bytes, name))) = (&self.job, last) {
-            if self.scan.as_ref().is_some_and(ScanList::seen_enough) {
-                self.scan = None;
-            }
             self.fraction = Some(done as f32 / job.total.max(1) as f32);
             if job.stopping {
                 // не затираем «Останавливаю…»
             } else {
                 let left = eta(job.started.elapsed().as_secs_f64(), bytes, job.need);
-                self.status = tr!("{done} из {}{left} · {}", "{done} of {}{left} · {}", job.total, names::file_name(&name));
+                let word = if job.dry { t("Проверяю", "Checking") } else { t("Раскладываю", "Sorting") };
+                self.status = tr!("{word}: {} из {}{left} · {}", "{word}: {} of {}{left} · {}", spaced(done), spaced(job.total), names::file_name(&name));
             }
         }
         self.sort_when_ready(ctx, indexing);
@@ -617,8 +621,9 @@ impl SortTab {
             }
             return self.info(t("Сортировщик", "The Sorter"), text);
         }
-        if let Some(scan) = &mut self.scan {
-            scan.update(View::of(&source)); // последние галочки
+        match &mut self.scan {
+            Some(scan) => scan.update(View::of(&source)), // последние галочки
+            None => self.scan = Some(ScanList::new(View::of(&source))),
         }
         self.fraction = None;
         let Some(job) = &mut self.job else { return };
@@ -690,7 +695,19 @@ impl SortTab {
         let opt = Options { dry_run: job.dry, min_pages: job.min_pages, sections: job.sections.clone() };
         job.messages = in_thread(ctx, move |send| {
             let indexing = |done, total| drop(send.send(Msg::Indexing(done, total)));
-            let progress = |done, name: &str, bytes| drop(send.send(Msg::Progress { done, bytes, name: name.into() }));
+            let before = std::cell::Cell::new([0, 0, source.errors.len()]);
+            let progress = |s: &Stats, item: &Item| {
+                // что прибавилось в итогах, то с этой книгой и случилось
+                let now = [s.copied + s.replaced, s.already + s.duplicates + s.same_edition, s.errors];
+                let was = before.replace(now);
+                let outcome = match (0..3).find(|&i| now[i] > was[i]) {
+                    Some(2) => Outcome::Error,
+                    Some(0) => Outcome::Added,
+                    Some(_) => Outcome::Repeat,
+                    None => Outcome::Skipped,
+                };
+                let _ = send.send(Msg::Progress { done: s.total, bytes: s.bytes_total, name: item.name.clone(), row: item.row, outcome });
+            };
             let listing = |done, total| drop(send.send(Msg::Listing(done, total)));
             match sorting::run(&source, &library, &opt, &indexing, &progress, &listing, &|| stop.load(Ordering::Relaxed)) {
                 Ok((stats, report)) => Msg::Done(Box::new(stats), report),

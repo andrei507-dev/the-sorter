@@ -24,7 +24,7 @@ fn collects_hides_and_keeps_collecting() {
         let mut s = Source::new(&src);
         s.scan(&|_| {}, &|| false).unwrap();
         let opt = sorting::Options { dry_run: false, min_pages: 0, sections: None };
-        sorting::run(&s, &lib, &opt, &|_, _| {}, &|_, _, _| {}, &|_, _| {}, &|| false).unwrap().0
+        sorting::run(&s, &lib, &opt, &|_, _| {}, &|_, _| {}, &|_, _| {}, &|| false).unwrap().0
     };
     for t in ["Один", "Два", "Три"] {
         put(t, "love_erotica");

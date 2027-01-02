@@ -1,4 +1,4 @@
-//! Список просмотра источника: что уже просмотрено, что открыто сейчас и что впереди.
+//! Список архивов и папок источника: сначала что просмотрено, потом сколько книг из каждого разложено.
 
 use crate::look::{accent, Look};
 use crate::{gb, spaced};
@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 /// Просмотр короче этого не показываем: список только мелькнул бы.
 const WORTH: Duration = Duration::from_millis(600);
-/// Показанный список остаётся на экране хотя бы столько.
-const LINGER: Duration = Duration::from_millis(1800);
+/// Числа меняются не чаще: иначе их не прочитать.
+const CALM: Duration = Duration::from_millis(200);
 /// Столько ждём после прокрутки рукой, потом снова следим за текущей строкой.
 const REST: Duration = Duration::from_secs(4);
 
@@ -39,38 +39,84 @@ impl View {
     }
 }
 
+/// Чем кончилось дело с книгой.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Outcome {
+    Added,
+    Repeat,
+    Skipped,
+    Error,
+}
+
+/// Книги одной строки, с которыми уже разобрались.
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    done: usize,
+    of: [usize; 4], // по порядку Outcome
+}
+
 pub struct ScanList {
     view: View,
+    tally: Vec<Tally>, // пусто, пока сортировка не началась
+    drawn: Vec<Tally>, // что сейчас на экране
+    drawn_at: Instant,
     since: Instant,
-    shown: Option<Instant>,
+    shown: bool,
     offset: f32,
     touched: Option<Instant>, // когда прокручивали рукой
 }
 
 impl ScanList {
     pub fn new(view: View) -> Self {
-        ScanList { view, since: Instant::now(), shown: None, offset: 0.0, touched: None }
+        let now = Instant::now();
+        ScanList { view, tally: vec![], drawn: vec![], drawn_at: now, since: now, shown: false, offset: 0.0, touched: None }
     }
 
     pub fn update(&mut self, view: View) {
         self.view = view;
     }
 
-    /// Пора ли показать. Просмотр, который вот-вот закончится, уже не показываем.
-    pub fn worth(&mut self) -> bool {
-        let waiting = self.view.opened < self.view.archives;
-        if self.shown.is_none() && waiting && self.view.share < 0.85 && self.since.elapsed() >= WORTH {
-            self.shown = Some(Instant::now());
+    /// С одной книгой разобрались.
+    pub fn book(&mut self, row: usize, outcome: Outcome) {
+        if self.tally.is_empty() {
+            self.tally = vec![Tally::default(); self.view.rows.len()];
+            self.drawn = self.tally.clone();
+            self.since = Instant::now();
         }
-        self.shown.is_some()
+        let Some(t) = self.tally.get_mut(row) else { return };
+        t.done += 1;
+        t.of[outcome as usize] += 1;
+        if self.view.current != row {
+            self.view.current = row;
+            self.drawn_at = self.since; // новая строка видна сразу
+        }
     }
 
-    /// Сортировка уже идёт, и список успели рассмотреть.
-    pub fn seen_enough(&self) -> bool {
-        self.shown.is_none_or(|s| s.elapsed() >= LINGER)
+    fn sorting(&self) -> bool {
+        !self.tally.is_empty()
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, look: Look) {
+    /// Пора ли показать. Работу, которая вот-вот закончится, уже не показываем.
+    pub fn worth(&mut self) -> bool {
+        if !self.shown && self.since.elapsed() >= WORTH {
+            let share = if self.sorting() {
+                let all: usize = self.view.rows.iter().map(items).sum();
+                self.tally.iter().map(|t| t.done).sum::<usize>() as f32 / all.max(1) as f32
+            } else if self.view.opened < self.view.archives {
+                self.view.share
+            } else {
+                1.0
+            };
+            self.shown = share < 0.85;
+        }
+        self.shown
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, look: Look, dry: bool) {
+        if self.drawn_at.elapsed() >= CALM {
+            self.drawn.clone_from(&self.tally);
+            self.drawn_at = Instant::now();
+        }
         let height = ui.text_style_height(&egui::TextStyle::Body) + 12.0;
         ui.spacing_mut().item_spacing.y = 0.0;
         let rows = self.view.rows.len();
@@ -92,7 +138,7 @@ impl ScanList {
         }
         let out = area.show_rows(ui, height, rows, |ui, range| {
             for n in range {
-                self.row(ui, look, n, height);
+                self.row(ui, look, n, height, dry);
             }
         });
         let now = out.state.clamped_offset().y;
@@ -102,10 +148,12 @@ impl ScanList {
         self.offset = now;
     }
 
-    fn row(&self, ui: &mut egui::Ui, look: Look, n: usize, height: f32) {
+    fn row(&self, ui: &mut egui::Ui, look: Look, n: usize, height: f32, dry: bool) {
         let r = &self.view.rows[n];
+        let tally = self.drawn.get(n).copied();
+        let ready = tally.map_or(r.ready(), |t| t.done >= items(r));
         let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
-        let active = n == self.view.current && !r.ready();
+        let active = n == self.view.current && !ready;
         let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
         let dark = ui.visuals().dark_mode;
         let (good, bad) = if dark {
@@ -115,7 +163,15 @@ impl ScanList {
         };
         let mark = if look.is_modern() { accent().color } else { ui.visuals().selection.stroke.color };
         if active {
-            ui.painter().rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 6.0, mark.gamma_multiply(0.14));
+            let back = rect.shrink2(egui::vec2(0.0, 1.0));
+            ui.painter().rect_filled(back, 6.0, mark.gamma_multiply(0.14));
+            if let Some(t) = tally {
+                // сама строка заполняется, как полоска
+                let id = egui::Id::unique(("scan row", n));
+                let part = ui.ctx().animate_value_with_time(id, t.done as f32 / items(r).max(1) as f32, 0.2);
+                let full = Rect::from_min_max(back.min, egui::pos2(back.left() + back.width() * part, back.bottom()));
+                ui.painter().with_clip_rect(full.intersect(ui.clip_rect())).rect_filled(back, 6.0, mark.gamma_multiply(0.16));
+            }
         }
         let size = height - 12.0;
         let center = egui::pos2(rect.left() + 10.0 + size / 2.0, rect.center().y);
@@ -128,7 +184,7 @@ impl ScanList {
             let line = Stroke::new(2.0 * s, bad);
             ui.painter().line_segment([at(-4.0, -4.0), at(4.0, 4.0)], line);
             ui.painter().line_segment([at(4.0, -4.0), at(-4.0, 4.0)], line);
-        } else if r.ready() {
+        } else if ready {
             ui.painter().add(egui::Shape::line(vec![at(-5.5, 0.5), at(-1.5, 4.5), at(6.0, -4.5)], Stroke::new(2.0 * s, good)));
         } else {
             ui.painter().circle_filled(center, 1.8 * s, weak.gamma_multiply(0.6));
@@ -137,6 +193,8 @@ impl ScanList {
         let font = FontId::proportional(ui.text_style_height(&egui::TextStyle::Body) * 0.78);
         let (note, color) = if broken {
             (t("не открывается", "cannot be opened").to_string(), bad)
+        } else if let Some(t) = tally {
+            (result(r, t, dry), if t.of[Outcome::Error as usize] > 0 { bad } else { weak })
         } else if r.opened == 0 && r.archives > 0 {
             let note = if active { t("просматриваю…", "scanning…").to_string() } else if r.folder { tr!("архивов {}", "archives {}", spaced(r.archives)) } else { String::new() };
             (note, weak)
@@ -154,7 +212,7 @@ impl ScanList {
 
         let left = rect.left() + 20.0 + size;
         let name = if r.folder { tr!("Папка «{}»", "Folder “{}”", r.name) } else { r.name.clone() };
-        let color = if active || r.ready() { text } else { weak };
+        let color = if active || ready { text } else { weak };
         let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), egui::TextStyle::Body.resolve(ui.style()), color);
         job.wrap = egui::text::TextWrapping::truncate_at_width((note.left() - left - 16.0).max(40.0));
         let galley = ui.painter().layout_job(job);
@@ -163,5 +221,56 @@ impl ScanList {
         if cut {
             response.on_hover_text(name);
         }
+    }
+}
+
+/// Сколько книг строки дойдёт до сортировки: неоткрывшийся архив считается за одну.
+fn items(r: &Row) -> usize {
+    r.books + r.broken
+}
+
+/// «1 200 из 28 412 · добавлено 1 100 · повторов 100»
+fn result(r: &Row, tally: Tally, dry: bool) -> String {
+    if tally.done == 0 {
+        return tr!("книг {}", "books {}", spaced(r.books));
+    }
+    let [added, repeats, skipped, errors] = tally.of;
+    let mut parts = Vec::new();
+    if tally.done < items(r) {
+        parts.push(tr!("{} из {}", "{} of {}", spaced(tally.done), spaced(items(r))));
+    }
+    if errors > 0 {
+        parts.push(tr!("ошибок {}", "errors {}", spaced(errors)));
+    }
+    if skipped > 0 {
+        parts.push(tr!("пропущено {}", "skipped {}", spaced(skipped)));
+    }
+    if repeats > 0 {
+        parts.push(tr!("повторов {}", "duplicates {}", spaced(repeats)));
+    }
+    let word = if dry { t("новых", "new") } else { t("добавлено", "added") };
+    parts.push(format!("{word} {}", spaced(added)));
+    parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_fill_up() {
+        let row = |books, broken| Row { books, broken, archives: 1, opened: 1, ..Default::default() };
+        let view = View { folders: 1, books: 4, size: 0, archives: 2, opened: 2, share: 1.0, rows: vec![row(3, 0), row(0, 1)], current: 1 };
+        let mut list = ScanList::new(view);
+        assert!(!list.sorting());
+        list.book(0, Outcome::Added);
+        list.book(0, Outcome::Repeat);
+        assert_eq!((list.view.current, list.tally[0].done), (0, 2));
+        assert_eq!(result(&list.view.rows[0], list.tally[0], false), "2 из 3 · повторов 1 · добавлено 1");
+        list.book(0, Outcome::Added);
+        list.book(1, Outcome::Error);
+        assert_eq!(result(&list.view.rows[0], list.tally[0], true), "повторов 1 · новых 2");
+        assert!(list.view.rows.iter().zip(&list.tally).all(|(r, t)| t.done == items(r)));
+        list.book(9, Outcome::Added); // такой строки нет, и это не беда
     }
 }

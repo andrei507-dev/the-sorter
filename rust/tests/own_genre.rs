@@ -22,7 +22,7 @@ fn own_genre_lives_with_its_books() {
         let mut s = Source::new(&src);
         s.scan(&|_| {}, &|| false).unwrap();
         let opt = sorting::Options { dry_run: false, min_pages: 0, sections: None };
-        sorting::run(&s, &lib, &opt, &|_, _| {}, &|_, _, _| {}, &|_, _| {}, &|| false).unwrap().0
+        sorting::run(&s, &lib, &opt, &|_, _| {}, &|_, _| {}, &|_, _| {}, &|| false).unwrap().0
     };
     assert_eq!(sort().copied, 3);
     let mut ix = Index::open(&lib).unwrap();

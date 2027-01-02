@@ -237,6 +237,8 @@ fn list_books<R: Read + Seek>(z: &mut ZipArchive<R>) -> Vec<(usize, String, u64)
 pub struct Item {
     pub name: String,
     pub size: u64,
+    /// Строка списка в окне, к которой относится книга.
+    pub row: usize,
     place: Place,
 }
 
@@ -271,7 +273,7 @@ impl Item {
             Place::Zip { path, index, .. } => Place::Zip { path: path.clone(), index: *index, archive: None },
             other => other.clone(),
         };
-        Item { name: self.name.clone(), size: self.size, place }
+        Item { name: self.name.clone(), size: self.size, row: self.row, place }
     }
 }
 
@@ -325,6 +327,7 @@ pub struct Source {
     /// Строки для окна и та, что просматривается сейчас. Пусто, пока идёт обход папок.
     pub rows: Vec<Row>,
     pub current: usize,
+    row_of: Vec<usize>, // строка каждого файла
     /// Какая часть архивов просмотрена, с учётом их размера.
     pub share: f32,
 }
@@ -335,7 +338,7 @@ fn ends_with(name: &str, ext: &str) -> bool {
 
 impl Source {
     pub fn new(src: &Path) -> Self {
-        Source { root: long_path(src), files: vec![], errors: vec![], folders: 0, books: 0, size: 0, archives: 0, opened: 0, broken: vec![], rows: vec![], current: 0, share: 0.0 }
+        Source { root: long_path(src), files: vec![], errors: vec![], folders: 0, books: 0, size: 0, archives: 0, opened: 0, broken: vec![], rows: vec![], current: 0, row_of: vec![], share: 0.0 }
     }
 
     /// Путь внутри папки: по нему книгу легко найти среди многих подпапок.
@@ -396,8 +399,8 @@ impl Source {
     }
 
     /// Раскладывает файлы по строкам. Большие архивы видны по одному, а мелочь собрана по папкам
-    /// верхнего уровня: тысячи строк только мелькали бы. Ответ — номер строки каждого файла.
-    fn make_rows(&mut self) -> Vec<usize> {
+    /// верхнего уровня: тысячи строк только мелькали бы.
+    fn make_rows(&mut self) {
         let own = |path: &Path, size: u64| {
             let name = path.to_string_lossy();
             !ends_with(&name, ".fb2") && (self.archives <= FEW || size >= BIG[ends_with(&name, ".fb2.zip") as usize])
@@ -432,18 +435,17 @@ impl Source {
             }
             which.push(n);
         }
-        self.rows = rows;
-        which
+        (self.rows, self.row_of) = (rows, which);
     }
 
     /// Считает книги в архивах. Мелкие архивы одной папки открываются по нескольку сразу.
     fn look_inside(&mut self, progress: &dyn Fn(&Source), stop: &dyn Fn() -> bool) -> bool {
+        self.make_rows();
         if self.archives == 0 {
             return true;
         }
-        let which = self.make_rows();
         let list: Vec<(usize, PathBuf, u64)> =
-            self.files.iter().zip(&which).filter(|((p, _), _)| !ends_with(&p.to_string_lossy(), ".fb2")).map(|((p, s), n)| (*n, p.clone(), *s)).collect();
+            self.files.iter().zip(&self.row_of).filter(|((p, _), _)| !ends_with(&p.to_string_lossy(), ".fb2")).map(|((p, s), n)| (*n, p.clone(), *s)).collect();
         // даже крошечный архив надо открыть, поэтому у каждого есть вес
         let weight = |size: u64| (size + (200 << 10)) as f64;
         let (all, mut done) = (list.iter().map(|f| weight(f.2)).sum::<f64>(), 0.0);
@@ -485,19 +487,21 @@ impl Source {
 
     /// Все книги по очереди. Архивы открываются по одному, когда до них доходит дело.
     pub fn items(&self) -> impl Iterator<Item = Item> + '_ {
-        self.files.iter().flat_map(move |(path, size)| {
+        self.files.iter().enumerate().flat_map(move |(n, (path, size))| {
+            let row = self.row_of.get(n).copied().unwrap_or(0);
             let shown = self.shown(path);
             if ends_with(&path.to_string_lossy(), ".fb2") {
-                return vec![Item { name: shown, size: *size, place: Place::File(path.clone()) }];
+                return vec![Item { name: shown, size: *size, row, place: Place::File(path.clone()) }];
             }
             let (z, books) = match open_zip(path).and_then(|z| Ok((z, zip_books(path)?))) {
                 Ok(both) => both,
-                Err(e) => return vec![Item { name: shown, size: 0, place: Place::Broken(e) }],
+                Err(e) => return vec![Item { name: shown, size: 0, row, place: Place::Broken(e) }],
             };
             let path = Arc::new(path.clone());
             let item = |(index, inner, size)| Item {
                 name: format!("{shown}/{inner}"),
                 size,
+                row,
                 place: Place::Zip { path: path.clone(), index, archive: Some(z.clone()) },
             };
             books.into_iter().map(item).collect()
@@ -560,6 +564,10 @@ mod tests {
         assert!(scan(&mut s));
         let rows: Vec<_> = s.rows.iter().map(|r| (r.name.as_str(), r.archives, r.books)).collect();
         assert_eq!(rows[1..], [("Книги", 0, 1), ("Мелочь", 60, 60)]);
+        // каждая книга знает свою строку: при сортировке строки заполняются до конца
+        let mut count = vec![0; s.rows.len()];
+        s.items().for_each(|i| count[i.row] += 1);
+        assert!(s.rows.iter().zip(count).all(|(r, n)| r.books + r.broken == n));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -23,7 +23,7 @@ fn sort(src: &Path, lib: &Path, dry_run: bool) -> Stats {
     let mut s = Source::new(src);
     s.scan(&|_| {}, &|| false).unwrap();
     let opt = Options { dry_run, min_pages: 0, sections: None };
-    sorting::run(&s, lib, &opt, &|_, _| {}, &|_, _, _| {}, &|_, _| {}, &|| false).unwrap().0
+    sorting::run(&s, lib, &opt, &|_, _| {}, &|_, _| {}, &|_, _| {}, &|| false).unwrap().0
 }
 
 /// Пути книг библиотеки, как они записаны в индексе.

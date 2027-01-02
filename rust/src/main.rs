@@ -65,7 +65,8 @@ fn sort(args: Vec<OsString>) -> index::Result<()> {
     let mut src = source::Source::new(&input);
     src.scan(&|_| {}, &|| false)?;
     println!("Книг найдено: {}", src.books);
-    let progress = |n: usize, _: &str, _: u64| {
+    let progress = |s: &sorting::Stats, _: &source::Item| {
+        let n = s.total;
         if n % 500 == 0 {
             println!("  обработано {n}...");
         }

@@ -546,7 +546,7 @@ fn prepare_all(source: &Source, opt: &Options, adult: bool, send: mpsc::SyncSend
 }
 
 /// Раскладывает книги. indexing(готово, всего) — ход обновления индекса перед сортировкой,
-/// progress(обработано, имя, байт) вызывается после каждой, listing(готово, всего) —
+/// progress(итоги на эту минуту, книга) вызывается после каждой, listing(готово, всего) —
 /// когда книги разложены и обновляются списки серий в папках, stop() -> true прерывает.
 /// Возвращает итоги и путь отчёта (он создаётся только при пробном прогоне).
 pub fn run(
@@ -554,7 +554,7 @@ pub fn run(
     root: &Path,
     opt: &Options,
     indexing: &dyn Fn(usize, usize),
-    progress: &dyn Fn(usize, &str, u64),
+    progress: &dyn Fn(&Stats, &Item),
     listing: &dyn Fn(usize, usize),
     stop: &dyn Fn() -> bool,
 ) -> io::Result<(Stats, Option<PathBuf>)> {
@@ -608,7 +608,7 @@ pub fn run(
                 }
                 unread = 0;
             }
-            progress(lib.stats.total, name, lib.stats.bytes_total);
+            progress(&lib.stats, &p.item);
         }
         Ok(())
     })?;

@@ -67,7 +67,7 @@ fn other_books_find_their_place() {
     let mut s = Source::new(&src);
     s.scan(&|_| {}, &|| false).unwrap();
     let opt = sorting::Options { dry_run: false, min_pages: 0, sections: None };
-    let stats = sorting::run(&s, &lib, &opt, &|_, _| {}, &|_, _, _| {}, &|_, _| {}, &|| false).unwrap().0;
+    let stats = sorting::run(&s, &lib, &opt, &|_, _| {}, &|_, _| {}, &|_, _| {}, &|| false).unwrap().0;
     assert_eq!((stats.copied, stats.already), (0, 5)); // новая сортировка ничего не раздваивает
     let _ = std::fs::remove_dir_all(&dir);
 }
